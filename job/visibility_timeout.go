@@ -16,19 +16,20 @@ import "time"
 //  2. Per-job declaration: implement this interface on the Job.
 //     Use for the job's normal, every-time bound.
 //
-// If neither is set (zero everywhere), the driver applies its own
-// default timeout.
+// If neither is set (zero everywhere), the framework stamps its default
+// visibility timeout.
 //
-// Jobs with attempt runtimes that can exceed the driver default
+// Jobs that need a different initial visibility window
 // (bulk exports, slow API calls) SHOULD implement this interface so
 // the bound travels with the job registration rather than being
 // repeated at every dispatch site.
 //
 // The declared value must cover the full attempt: worst-case handler
-// runtime plus ack latency. If a job outlives its
-// timeout it is redelivered WHILE STILL RUNNING — so the app layer
-// should also bound the handler itself (e.g. a context set
-// the same value) so the handler stops before redelivery starts.
+// runtime plus settlement latency, unless the handler explicitly renews through
+// App.ExtendVisibility. Expiry may allow redelivery while the handler is still
+// running on drivers with visibility deadlines. The app reserves settlement time
+// and cancels execution before its estimated lease expiry; handlers must honor
+// cancellation. Renewal does not move WorkerOptions.JobTimeout's overall cap.
 //
 // This is a declaration by the JOB, resolved at dispatch and stamped
 // onto queue.Message.VisibilityTimeout. The queue driver never

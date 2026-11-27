@@ -1,6 +1,7 @@
 package seeder_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-hypercube/go-hypercube/namespaced"
@@ -15,8 +16,8 @@ type fakeSeeder struct {
 	name string
 }
 
-func (s *fakeSeeder) Name() string            { return s.name }
-func (s *fakeSeeder) Run(_ *seeder.App) error { return nil }
+func (s *fakeSeeder) Name() string                                 { return s.name }
+func (s *fakeSeeder) Run(ctx context.Context, _ *seeder.App) error { return nil }
 
 func TestNamespacedSlice_GetNamespace(t *testing.T) {
 	slice := namespaced.NamespacedSlice[seeder.Seeder]{

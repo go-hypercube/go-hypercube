@@ -31,7 +31,7 @@ func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 	for _, namespace := range namespaces {
 		directIDs[namespace] = uuid.New()
 		dispatchIDs[namespace] = uuid.New()
-		j := &workerJob{name: "shared", handle: func(handler *job.App, _ []byte) error {
+		j := &workerJob{name: "shared", handle: func(ctx context.Context, handler *job.App, _ []byte) error {
 			handlers[namespace] = handler
 			if err := handler.Schedule("0 0 1 1 *", func(context.Context) error {
 				directRuns <- namespace
@@ -48,10 +48,10 @@ func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 			require.NoError(t, app.UsePlugin(&workerPlugin{fakePlugin: fakePlugin{name: namespace}, jobs: []job.Job{j}}))
 		}
 	}
-	require.NoError(t, app.Setup())
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Setup(t.Context()))
+	require.NoError(t, app.Boot(t.Context()))
 	for _, namespace := range namespaces {
-		app.processMessage(t.Context(), &queue.Message{Namespace: namespace, JobName: "shared", Attempt: 1})
+		app.processMessage(t.Context(), &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, Namespace: namespace, JobName: "shared", Attempt: 1})
 	}
 	require.Len(t, settlements.acked, 3, "all handlers must successfully create their schedules")
 	require.Len(t, sc.Jobs(), 6)
@@ -113,11 +113,11 @@ func TestJobSchedulingWithoutHostScheduler(t *testing.T) {
 	app, _ := newMockApp(t, "")
 	app.queue = &workerQueue{}
 	var handler *job.App
-	require.NoError(t, app.RegisterJob(&workerJob{name: "capture", handle: func(app *job.App, _ []byte) error {
+	require.NoError(t, app.RegisterJob(&workerJob{name: "capture", handle: func(ctx context.Context, app *job.App, _ []byte) error {
 		handler = app
 		return nil
 	}}))
-	app.processMessage(t.Context(), &queue.Message{Namespace: hostAppNamespace, JobName: "capture", Attempt: 1})
+	app.processMessage(t.Context(), &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, Namespace: hostAppNamespace, JobName: "capture", Attempt: 1})
 	require.NotNil(t, handler)
 	require.ErrorIs(t, handler.Schedule("0 0 1 1 *", func(context.Context) error { return nil }, scheduler.JobConfig{Name: "callback"}), ErrSchedulerUnavailable)
 	require.ErrorIs(t, handler.ScheduleDispatch("0 0 1 1 *", "capture", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "dispatch"}), ErrSchedulerUnavailable)

@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,7 @@ func TestSplitStatements(t *testing.T) {
 		name    string
 		section string
 		want    []string
+		wantErr string
 	}{
 		{
 			name:    "single statement no trailing semicolon",
@@ -155,54 +157,29 @@ func TestSplitStatements(t *testing.T) {
 			},
 		},
 		{
-			// This documents the current parser behavior.
-			// The parser is not SQL-aware and treats every ';' as a delimiter
-			// unless it is inside a StatementBegin/StatementEnd block.
-			name:    "semicolon inside string is treated as delimiter",
+			name:    "semicolon inside string is preserved",
 			section: `select 'hello;world';`,
-			want: []string{
-				"select 'hello;",
-				"world';",
-			},
+			want:    []string{"select 'hello;world';"},
 		},
 		{
-			// Same limitation applies to SQL comments.
-			name:    "semicolon inside line comment is treated as delimiter",
+			name:    "semicolon inside line comment is preserved",
 			section: "select 1; -- comment; with semicolon\nselect 2;",
-			want: []string{
-				"select 1;",
-				"-- comment;",
-				"with semicolon\nselect 2;",
-			},
+			want:    []string{"select 1;", "-- comment; with semicolon\nselect 2;"},
 		},
 		{
-			// The parser does not currently validate that StatementBegin and
-			// StatementEnd are balanced.
-			name: "unterminated statement block",
-			section: "-- +migrate StatementBegin\n" +
-				"select 1;\n" +
-				"select 2;",
-			want: []string{
-				"select 1;\nselect 2;",
-			},
+			name: "unterminated statement block", section: "-- +migrate StatementBegin\nselect 1;", wantErr: "unterminated StatementBegin",
 		},
-		{
-			// The parser currently accepts StatementEnd without a matching
-			// StatementBegin.
-			name: "statement end without begin",
-			section: "select 1;\n" +
-				"-- +migrate StatementEnd\n" +
-				"select 2;",
-			want: []string{
-				"select 1;",
-				"select 2;",
-			},
-		},
+		{name: "statement end without begin", section: "-- +migrate StatementEnd", wantErr: "without StatementBegin"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := splitStatements(tt.section)
+			got, err := splitStatements(tt.section)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -388,41 +365,9 @@ func TestSplitUpDown(t *testing.T) {
 			},
 		},
 		{
-			// The current implementation overwrites the previous "up" section
-			// when another up marker is encountered.
-			name: "duplicate up marker keeps only last up section",
-			content: "-- +migrate up\n" +
-				"create table a (id int);\n" +
-				"-- +migrate up\n" +
-				"create table b (id int);\n" +
-				"-- +migrate down\n" +
-				"drop table b;\n" +
-				"drop table a;\n",
-			wantUp: []string{
-				"create table b (id int);",
-			},
-			wantDn: []string{
-				"drop table b;",
-				"drop table a;",
-			},
+			name: "duplicate up marker rejected", content: "-- +migrate up\nSELECT 1;\n-- +migrate up\nSELECT 2;\n-- +migrate down\nSELECT 3;", wantErr: "duplicate",
 		},
-		{
-			// The current implementation overwrites the previous "down" section
-			// when another down marker is encountered.
-			name: "duplicate down marker keeps only last down section",
-			content: "-- +migrate up\n" +
-				"create table a (id int);\n" +
-				"-- +migrate down\n" +
-				"drop table a;\n" +
-				"-- +migrate down\n" +
-				"drop table b;\n",
-			wantUp: []string{
-				"create table a (id int);",
-			},
-			wantDn: []string{
-				"drop table b;",
-			},
-		},
+		{name: "duplicate down marker rejected", content: "-- +migrate up\nSELECT 1;\n-- +migrate down\nSELECT 2;\n-- +migrate down\nSELECT 3;", wantErr: "duplicate"},
 	}
 
 	for _, tt := range tests {
@@ -506,4 +451,41 @@ func TestParseRawMigration(t *testing.T) {
 		assert.ErrorContains(t, err, "000001_bad.sql")
 		assert.ErrorContains(t, err, `missing "-- +migrate down" section`)
 	})
+}
+
+func TestSQLQuotedSemicolons(t *testing.T) {
+	tests := []string{
+		`INSERT INTO messages(body) VALUES ('hello; world');`,
+		`SELECT 'it''s; valid';`,
+		`SELECT "semi;colon";`,
+		"SELECT `semi;colon`;",
+		`SELECT [semi;colon];`,
+		`SELECT $tag$hello; world$tag$;`,
+		"/* comment; /* nested; */ done; */ SELECT 1;",
+		"SELECT 'hello\n-- +migrate down\nworld;';",
+		"SELECT $$hello\n-- +migrate down\nworld;$$;",
+		"SELECT '" + strings.Repeat("a", 70000) + ";';",
+	}
+	for _, sql := range tests {
+		t.Run(sql[:min(len(sql), 40)], func(t *testing.T) {
+			m, err := ParseRawMigration("001", "-- +migrate up\n"+sql+"\n-- +migrate down\nSELECT 2;")
+			require.NoError(t, err)
+			require.Equal(t, []string{sql}, m.Up)
+			require.Equal(t, []string{"SELECT 2;"}, m.Down)
+		})
+	}
+}
+
+func TestEscapedPostgresStringAndDuplicateSections(t *testing.T) {
+	const content = `-- +migrate up
+INSERT INTO messages(body) VALUES (E'it\'s; fine');
+-- +migrate down
+DELETE FROM messages;
+`
+	m, err := ParseRawMigration("001", content)
+	require.NoError(t, err)
+	require.Len(t, m.Up, 1)
+	require.Contains(t, m.Up[0], `E'it\'s; fine'`)
+	_, err = ParseRawMigration("001", content+"\n-- +migrate up\nSELECT 3;")
+	require.ErrorContains(t, err, "duplicate")
 }

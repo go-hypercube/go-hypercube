@@ -1,0 +1,140 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"time"
+
+	"github.com/go-hypercube/go-hypercube/job"
+	"github.com/go-hypercube/go-hypercube/queue"
+)
+
+var (
+	ErrJobPanicked              = errors.New("job handler panicked")
+	ErrUnknownVisibilityTimeout = errors.New("message visibility timeout must be positive")
+)
+
+type JobPanicError struct {
+	Value any
+	Stack []byte
+}
+
+func (e *JobPanicError) Error() string { return fmt.Sprintf("%v: %v", ErrJobPanicked, e.Value) }
+func (e *JobPanicError) Unwrap() error { return ErrJobPanicked }
+
+// handleJob invokes the job handler and converts a panic into a JobPanicError
+// containing the recovered value and stack trace.
+func handleJob(ctx context.Context, j job.Job, scope *job.App, payload []byte) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = &JobPanicError{Value: value, Stack: debug.Stack()}
+		}
+	}()
+	return j.Handle(ctx, scope, payload)
+}
+
+type attemptBudget struct {
+	// handler is the time available for execution in each visibility window
+	// after reserving settlement time and overhead. JobTimeout caps the
+	// total runtime separately.
+	handler time.Duration
+
+	// settlement is the timeout for Ack, Retry, or DeadLetter.
+	settlement time.Duration
+}
+
+// prepareLease derives handler and settlement budgets from the delivery lease,
+// reserving an overhead margin without contacting the driver.
+// Nonpositive or insufficient lease durations are rejected.
+func (app *App) prepareLease(msg *queue.Message, op WorkerOptions) (attemptBudget, error) {
+	lease := msg.VisibilityTimeout
+	if lease <= 0 {
+		return attemptBudget{}, ErrUnknownVisibilityTimeout
+	}
+	// Leave a margin for local overhead in addition to the bounded settlement.
+	margin := min(time.Second, lease/10)
+	settlement := min(op.SettlementTimeout, lease/4)
+	handler := lease - settlement - margin
+	if handler <= 0 || settlement <= 0 {
+		return attemptBudget{}, fmt.Errorf("message lease too short: %w", queue.ErrInvalidArgument)
+	}
+	return attemptBudget{handler: handler, settlement: settlement}, nil
+}
+
+// processMessageWithOptions prepares the lease, runs the handler with a timeout,
+// and acknowledges, retries, or dead-letters the delivery. Settlement uses a
+// separate timeout independent of worker cancellation. Lease errors are returned;
+// handler and settlement failures are handled or logged here.
+func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Message, op WorkerOptions) error {
+	started := time.Now()
+	events := newDeliveryEvents(op.OnJobEvent, msg)
+	events.emit(JobEventPopped, started, "")
+	budget, err := app.prepareLease(msg, op)
+	if err != nil {
+		return err
+	}
+	settle := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), budget.settlement)
+	}
+
+	j, ok := app.jobs.Get(msg.Namespace, msg.JobName)
+	if !ok {
+		cause := fmt.Errorf("job %q not registered in namespace %q", msg.JobName, msg.Namespace)
+		app.logger.Error(
+			"unregistered job, dead-lettering",
+			"namespace", msg.Namespace,
+			"job", msg.JobName,
+		)
+		settleCtx, settleCancel := settle()
+		defer settleCancel()
+		app.reportJobSettlement(events, msg, JobEventDeadLettered, JobSettlementDeadLetter, events.errorText(cause), app.deadLetter(settleCtx, msg, cause))
+		return nil
+	}
+
+	attempt := newJobAttempt(ctx, app.queue, msg, started, op.JobTimeout, budget.handler)
+	defer attempt.close()
+	scope := app.forJob(j, msg, attempt.extendVisibility)
+	events.emit(JobEventHandlerStarted, time.Now(), "")
+	runErr := handleJob(attempt.ctx, j, scope, msg.Payload)
+	finished := time.Now()
+	attempt.close()
+	failure := events.errorText(runErr)
+	events.emit(JobEventHandlerFinished, finished, failure)
+	var panicErr *JobPanicError
+	if errors.As(runErr, &panicErr) {
+		app.logger.Error("job panicked", "namespace", msg.Namespace, "job", msg.JobName, "err", panicErr, "stack", string(panicErr.Stack))
+	}
+
+	// A successful handler still gets acknowledged if shutdown races with its
+	// return. Cancellation alone must not turn completed work into a retry.
+	ctx, settleCancel := settle()
+	defer settleCancel()
+	if runErr == nil {
+		app.reportJobSettlement(events, msg, JobEventAcked, JobSettlementAck, "", app.queue.Ack(ctx, msg))
+		return nil
+	}
+
+	policy := job.RetryPolicyFor(j)
+	permanent := job.IsPermanent(runErr)
+	if permanent || msg.Attempt >= policy.MaxAttempts() {
+		reason := "job exhausted retries, dead-lettering"
+		if permanent {
+			reason = "job marked failure as permanent, dead-lettering"
+		}
+		app.logger.Error(
+			reason,
+			"namespace", msg.Namespace,
+			"job", msg.JobName,
+			"attempt", msg.Attempt,
+			"err", runErr,
+		)
+		app.reportJobSettlement(events, msg, JobEventDeadLettered, JobSettlementDeadLetter, failure, app.deadLetter(ctx, msg, runErr))
+		return nil
+	}
+
+	msg.Delay = policy.Backoff(msg.Attempt)
+	app.reportJobSettlement(events, msg, JobEventRetried, JobSettlementRetry, failure, app.queue.Retry(ctx, msg))
+	return nil
+}

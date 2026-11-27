@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"errors"
 
 	"github.com/go-hypercube/go-hypercube/namespaced"
@@ -14,7 +15,7 @@ var ErrEmptyName = errors.New("job name must not be empty")
 
 type Job interface {
 	Name() string
-	Handle(app *App, payload []byte) error
+	Handle(ctx context.Context, app *App, payload []byte) error
 }
 
 func NewNamespaced(namespace string, j Job) *namespaced.Namespaced[Job] {

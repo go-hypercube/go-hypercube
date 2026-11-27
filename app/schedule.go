@@ -21,7 +21,12 @@ func (app *App) Schedule(crontab string, task func(context.Context) error, confi
 	return app.schedule(crontab, hostAppNamespace, task, config)
 }
 
+// schedule adds a callback schedule under namespace, overriding config.Namespace.
+// It rejects execution after failure or shutdown and requires a scheduler.
 func (app *App) schedule(crontab, namespace string, task func(context.Context) error, config scheduler.JobConfig) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
 	if app.scheduler == nil {
 		return ErrSchedulerUnavailable
 	}
@@ -36,15 +41,17 @@ func (app *App) ScheduleDispatch(crontab, jobName string, payload []byte, config
 	return app.scheduleDispatch(crontab, hostAppNamespace, jobName, payload, config, schedule)
 }
 
+// scheduleDispatch adds a recurring dispatch of jobName in namespace and wraps
+// scheduling errors with the job and namespace.
 func (app *App) scheduleDispatch(crontab, namespace, jobName string, payload []byte, config DispatchConfig, schedule scheduler.JobConfig) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
 	if app.scheduler == nil {
 		return ErrSchedulerUnavailable
 	}
 	err := app.schedule(crontab, namespace, func(ctx context.Context) error {
-		if err := app.dispatch(ctx, namespace, jobName, payload, config); err != nil {
-			app.logger.Error("scheduled dispatch failed", "namespace", namespace, "job", jobName, "err", err)
-		}
-		return nil
+		return app.dispatch(ctx, namespace, jobName, payload, config)
 	}, schedule)
 	if err != nil {
 		return fmt.Errorf("schedule job %q in namespace %q: %w", jobName, namespace, err)
@@ -61,6 +68,8 @@ func (app *App) ScheduledJobs() []gocron.Job {
 	return app.scheduler.Jobs()
 }
 
+// scheduledJobs lists schedules owned by namespace, or returns nil when no
+// scheduler is configured.
 func (app *App) scheduledJobs(namespace string) []gocron.Job {
 	if app.scheduler == nil {
 		return nil
@@ -76,6 +85,8 @@ func (app *App) RemoveScheduledJob(id uuid.UUID) error {
 	return app.scheduler.RemoveJob(id)
 }
 
+// removeScheduledJob removes the schedule identified by id only within namespace.
+// It returns ErrSchedulerUnavailable when no scheduler is configured.
 func (app *App) removeScheduledJob(namespace string, id uuid.UUID) error {
 	if app.scheduler == nil {
 		return ErrSchedulerUnavailable

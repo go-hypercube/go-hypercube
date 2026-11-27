@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-co-op/gocron/v2"
 	"github.com/go-hypercube/go-hypercube/cache"
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/google/uuid"
@@ -15,13 +16,15 @@ import (
 type App struct {
 	job Job
 
-	DB    *sql.DB
-	Cache cache.Cache
+	DB      *sql.DB
+	Dialect database.Dialect
+	Cache   cache.Cache
 
 	Logger *slog.Logger
 
 	container          *container.ServiceContainer
 	dispatch           func(context.Context, string, []byte, DispatchConfig) error
+	extendVisibility   func(context.Context) error
 	schedule           func(string, func(context.Context) error, scheduler.JobConfig) error
 	scheduleDispatch   func(string, string, []byte, DispatchConfig, scheduler.JobConfig) error
 	scheduledJobs      func() []gocron.Job
@@ -29,13 +32,16 @@ type App struct {
 }
 
 type Options struct {
-	Job       Job
-	Database  *sql.DB
-	Cache     cache.Cache
-	Logger    *slog.Logger
-	Container *container.ServiceContainer
+	DatabaseDialect database.Dialect
+	Job             Job
+	Database        *sql.DB
+	Cache           cache.Cache
+	Logger          *slog.Logger
+	Container       *container.ServiceContainer
 	// Dispatch enqueues a job in the running job's namespace. Supplied by the framework.
 	Dispatch func(context.Context, string, []byte, DispatchConfig) error
+	// ExtendVisibility renews the running delivery. Supplied by the framework.
+	ExtendVisibility func(context.Context) error
 	// Schedule schedules a callback in the running job's namespace. Supplied by the framework.
 	Schedule func(string, func(context.Context) error, scheduler.JobConfig) error
 	// ScheduleDispatch schedules enqueueing in the running job's namespace.
@@ -48,12 +54,14 @@ type Options struct {
 
 func NewAppForJob(op *Options) *App {
 	return &App{
+		Dialect:            op.DatabaseDialect,
 		job:                op.Job,
 		DB:                 op.Database,
 		Cache:              op.Cache,
 		container:          op.Container,
 		Logger:             op.Logger,
 		dispatch:           op.Dispatch,
+		extendVisibility:   op.ExtendVisibility,
 		schedule:           op.Schedule,
 		scheduleDispatch:   op.ScheduleDispatch,
 		scheduledJobs:      op.ScheduledJobs,

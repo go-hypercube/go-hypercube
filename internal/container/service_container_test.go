@@ -143,3 +143,17 @@ func TestContainer_ConcurrencySafety(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestNilBindings(t *testing.T) {
+	c := NewServiceContainer()
+	Bind[any](c, nil)
+	value, ok := TryResolve[any](c)
+	require.True(t, ok)
+	require.Nil(t, value)
+	require.Nil(t, Resolve[any](c))
+	var pointer *int
+	Bind(c, pointer)
+	got, ok := TryResolve[*int](c)
+	require.True(t, ok)
+	require.Nil(t, got)
+}

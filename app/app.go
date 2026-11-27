@@ -1,17 +1,17 @@
 package app
 
 import (
-	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
+	"sync"
 
-	"github.com/go-co-op/gocron/v2"
 	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/cmd"
 	"github.com/go-hypercube/go-hypercube/config"
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/internal/container"
+	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/go-hypercube/go-hypercube/namespaced"
@@ -19,15 +19,18 @@ import (
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/go-hypercube/go-hypercube/seeder"
-	"github.com/google/uuid"
 )
 
 type App struct {
 	config config.Config
 
 	database *sql.DB
+	dialect  database.Dialect
 	cache    cache.Cache
 
+	// plugins starts in registration order. initPlugins topologically sorts it by
+	// Dependencies(), placing each dependency before the plugins that require it
+	// (e.g. catalog before checkout when checkout depends on catalog).
 	plugins []plugin.Plugin
 
 	migrations namespaced.NamespacedSlice[*migration.Migration]
@@ -38,21 +41,37 @@ type App struct {
 	queue     queue.Queue
 	scheduler *scheduler.Scheduler
 
+	// services stores shared instances bound and resolved by type and optional name.
 	services *container.ServiceContainer
 
 	logger *slog.Logger
 
-	didSetup bool
-	didBoot  bool
+	// stateMu protects lifecycle state and component registrations; callbacks run unlocked.
+	stateMu sync.Mutex
+	// phase tracks setup, boot, and shutdown progress and controls which operations are allowed.
+	phase lifecyclePhase
+	// phaseDone is closed when the active lifecycle operation finishes, waking waiting callers.
+	phaseDone chan struct{}
+	// started records plugins before Register is called, including one whose registration fails.
+	// Shutdown hooks run in reverse order to release dependents before their dependencies.
+	started []plugin.Plugin
+	// startupErr retains a terminal setup or boot failure, including any cleanup errors.
+	startupErr error
+	// shutdownErr retains the cleanup result so repeated Shutdown calls return the same error.
+	shutdownErr error
 }
 
 func New(op *Options) (*App, error) {
+	if op == nil {
+		return nil, errors.New("app options are required")
+	}
 	if err := op.validate(); err != nil {
 		return nil, err
 	}
 	return &App{
 		config:    op.Config,
 		database:  op.Database,
+		dialect:   op.DatabaseDialect,
 		cache:     op.Cache,
 		logger:    op.Logger,
 		queue:     op.Queue,
@@ -61,110 +80,11 @@ func New(op *Options) (*App, error) {
 	}, nil
 }
 
-func (app *App) Config() config.Config { return app.config }
-func (app *App) DB() *sql.DB           { return app.database }
-func (app *App) Cache() cache.Cache    { return app.cache }
-func (app *App) Logger() *slog.Logger  { return app.logger }
-
-func (app *App) Setup() error {
-	if app.didSetup {
-		return nil
-	}
-
-	err := app.initPlugins()
-	if err != nil {
-		return err
-	}
-
-	for _, p := range app.plugins {
-		namespace := p.Name()
-		registration, err := p.Register(
-			plugin.NewAppForPlugin(
-				&plugin.Options{
-					Plugin:    p,
-					Database:  app.database,
-					Cache:     app.cache,
-					Logger:    app.logger.With("plugin", namespace),
-					Container: app.services,
-					Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
-						return app.dispatch(ctx, namespace, name, payload, config)
-					},
-					Schedule: func(crontab string, task func(context.Context) error, config scheduler.JobConfig) error {
-						return app.schedule(crontab, namespace, task, config)
-					},
-					ScheduledJobs:      func() []gocron.Job { return app.scheduledJobs(namespace) },
-					RemoveScheduledJob: func(id uuid.UUID) error { return app.removeScheduledJob(namespace, id) },
-					ScheduleDispatch: func(crontab, name string, payload []byte, config job.DispatchConfig, schedule scheduler.JobConfig) error {
-						return app.scheduleDispatch(crontab, namespace, name, payload, config, schedule)
-					},
-				},
-			),
-		)
-		if err != nil {
-			return err
-		}
-		err = app.registerMigrationForNamespace(namespace, registration.Migrations...)
-		if err != nil {
-			return err
-		}
-		err = app.registerCommandForNamespace(namespace, registration.Cmds...)
-		if err != nil {
-			return err
-		}
-		err = app.registerSeederForNamespace(namespace, registration.Seeders...)
-		if err != nil {
-			return err
-		}
-		err = app.registerJobForNamespace(namespace, registration.Jobs...)
-		if err != nil {
-			return err
-		}
-	}
-
-	app.didSetup = true
-	return nil
-}
-
-func (app *App) Boot() error {
-	if !app.didSetup {
-		return fmt.Errorf("cannot boot the framework before setting it up; did you forget to call Setup()")
-	}
-	if app.didBoot {
-		return nil
-	}
-
-	for _, p := range app.plugins {
-		namespace := p.Name()
-		err := p.Boot(
-			plugin.NewAppForPlugin(
-				&plugin.Options{
-					Plugin:    p,
-					Database:  app.database,
-					Cache:     app.cache,
-					Logger:    app.logger.With("plugin", p.Name()),
-					Container: app.services,
-					Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
-						return app.dispatch(ctx, namespace, name, payload, config)
-					},
-					Schedule: func(crontab string, task func(context.Context) error, config scheduler.JobConfig) error {
-						return app.schedule(crontab, namespace, task, config)
-					},
-					ScheduledJobs:      func() []gocron.Job { return app.scheduledJobs(namespace) },
-					RemoveScheduledJob: func(id uuid.UUID) error { return app.removeScheduledJob(namespace, id) },
-					ScheduleDispatch: func(crontab, name string, payload []byte, config job.DispatchConfig, schedule scheduler.JobConfig) error {
-						return app.scheduleDispatch(crontab, namespace, name, payload, config, schedule)
-					},
-				},
-			),
-		)
-		if err != nil {
-			return err
-		}
-	}
-
-	app.didBoot = true
-	return nil
-}
+func (app *App) Config() config.Config     { return app.config }
+func (app *App) DB() *sql.DB               { return app.database }
+func (app *App) Cache() cache.Cache        { return app.cache }
+func (app *App) Logger() *slog.Logger      { return app.logger }
+func (app *App) Dialect() database.Dialect { return app.dialect }
 
 type Options struct {
 	// Scheduler is optional. Its owner controls Start and Shutdown.
@@ -172,25 +92,29 @@ type Options struct {
 	Queue     queue.Queue
 	Config    config.Config
 	Database  *sql.DB
-	Cache     cache.Cache
-	Logger    *slog.Logger
+	// DatabaseDialect must match the injected database connection.
+	DatabaseDialect database.Dialect
+	Cache           cache.Cache
+	Logger          *slog.Logger
 }
 
+// validate checks that all required dependencies are supplied and the database
+// dialect is supported.
 func (o Options) validate() error {
-	if o.Queue == nil {
+	if reflectutil.IsNil(o.Queue) {
 		return errors.New("queue is required")
 	}
-	if o.Config == nil {
+	if reflectutil.IsNil(o.Config) {
 		return errors.New("config is required")
 	}
 	if o.Database == nil {
 		return errors.New("database is required")
 	}
-	if o.Cache == nil {
+	if reflectutil.IsNil(o.Cache) {
 		return errors.New("cache is required")
 	}
 	if o.Logger == nil {
 		return errors.New("logger is required")
 	}
-	return nil
+	return o.DatabaseDialect.Validate()
 }

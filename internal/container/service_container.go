@@ -81,6 +81,10 @@ func Resolve[T any](c *ServiceContainer, name ...string) T {
 	if !found {
 		panic(fmt.Errorf("container: %s (name=%q) not bound", typeOf[T](), optionalName(name)))
 	}
+	if value == nil {
+		var zero T
+		return zero
+	}
 	return value.(T)
 }
 
@@ -91,6 +95,10 @@ func TryResolve[T any](c *ServiceContainer, name ...string) (T, bool) {
 	if !found {
 		var zero T
 		return zero, false
+	}
+	if value == nil {
+		var zero T
+		return zero, true
 	}
 	return value.(T), true
 }

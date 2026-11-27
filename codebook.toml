@@ -1,7 +1,10 @@
 words = [
     "Acked",
     "Redrive",
+    "Shutdowner",
     "Sqlmock",
+    "dbstore",
+    "dotenv",
     "gofumpt",
     "golangci",
     "memorycache",

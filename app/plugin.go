@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -11,8 +13,10 @@ import (
 )
 
 func (app *App) UsePlugin(plugins ...plugin.Plugin) error {
-	if app.didSetup {
-		return fmt.Errorf("cannot add or use a plugin after setting up the framework")
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	if err := app.registrationErrorLocked(); err != nil {
+		return err
 	}
 
 	seen := make(map[string]struct{}, len(app.plugins)+len(plugins))
@@ -20,11 +24,14 @@ func (app *App) UsePlugin(plugins ...plugin.Plugin) error {
 		seen[p.Name()] = struct{}{}
 	}
 
-	for _, newPlugin := range plugins {
-		name := newPlugin.Name()
-		if name == "" {
+	if err := validateRegistrations("plugin", plugins); err != nil {
+		if errors.Is(err, ErrEmptyRegistrationName) {
 			return plugin.ErrEmptyName
 		}
+		return err
+	}
+	for _, newPlugin := range plugins {
+		name := newPlugin.Name()
 		if name == hostAppNamespace {
 			return fmt.Errorf("cannot use %q as plugin name: reserved for framework internal use", name)
 		}
@@ -34,6 +41,13 @@ func (app *App) UsePlugin(plugins ...plugin.Plugin) error {
 		if newPlugin.Version() != "" && !semver.IsValid(newPlugin.Version()) {
 			return fmt.Errorf("plugin %q has an invalid version %q: must be a valid semantic version (e.g. \"v1.2.0\")", name, newPlugin.Version())
 		}
+		deps := make(map[string]struct{})
+		for _, dep := range newPlugin.Dependencies() {
+			if _, ok := deps[dep.ID]; ok {
+				return fmt.Errorf("plugin %q dependency %q: %w", name, dep.ID, ErrDuplicateDependency)
+			}
+			deps[dep.ID] = struct{}{}
+		}
 		seen[name] = struct{}{}
 	}
 
@@ -41,8 +55,14 @@ func (app *App) UsePlugin(plugins ...plugin.Plugin) error {
 	return nil
 }
 
-func (app *App) Plugins() []plugin.Plugin { return app.plugins }
+func (app *App) Plugins() []plugin.Plugin {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	return slices.Clone(app.plugins)
+}
 
+// initPlugins validates plugin dependencies and versions, rejects cycles, and
+// orders plugins so dependencies are initialized before their dependents.
 func (app *App) initPlugins() error {
 	pluginGraph := structure.NewGraph[string]()
 	for _, p := range app.plugins {
@@ -173,6 +193,8 @@ func isVersionCompatible(actual, required string) bool {
 	return semver.Compare(actual, required) >= 0
 }
 
+// sortPluginsByIdOrder replaces the plugin list with the plugins named in
+// orderedIds, in that order. Unknown IDs and plugins absent from the order are omitted.
 func (app *App) sortPluginsByIdOrder(orderedIds []string) {
 	l := len(app.plugins)
 	pluginLookup := make(map[string]plugin.Plugin, l)
@@ -186,5 +208,7 @@ func (app *App) sortPluginsByIdOrder(orderedIds []string) {
 			sorted = append(sorted, p)
 		}
 	}
+	app.stateMu.Lock()
 	app.plugins = sorted
+	app.stateMu.Unlock()
 }

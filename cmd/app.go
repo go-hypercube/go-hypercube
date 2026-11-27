@@ -5,14 +5,16 @@ import (
 	"log/slog"
 
 	"github.com/go-hypercube/go-hypercube/cache"
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 )
 
 type App struct {
 	cmd Command
 
-	DB    *sql.DB
-	Cache cache.Cache
+	DB      *sql.DB
+	Dialect database.Dialect
+	Cache   cache.Cache
 
 	Logger *slog.Logger
 
@@ -20,15 +22,17 @@ type App struct {
 }
 
 type Options struct {
-	Cmd       Command
-	Database  *sql.DB
-	Cache     cache.Cache
-	Logger    *slog.Logger
-	Container *container.ServiceContainer
+	DatabaseDialect database.Dialect
+	Cmd             Command
+	Database        *sql.DB
+	Cache           cache.Cache
+	Logger          *slog.Logger
+	Container       *container.ServiceContainer
 }
 
 func NewAppForCmd(op *Options) *App {
 	return &App{
+		Dialect:   op.DatabaseDialect,
 		cmd:       op.Cmd,
 		DB:        op.Database,
 		Cache:     op.Cache,

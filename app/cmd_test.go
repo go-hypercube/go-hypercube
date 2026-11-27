@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"testing"
 
+	"github.com/go-hypercube/go-hypercube/cmd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,4 +53,28 @@ func TestRegisterCommandForNamespace_OverridesExistingByName(t *testing.T) {
 		got := app.cmds
 		require.Len(t, got, 2)
 	})
+}
+
+type contextCommand struct {
+	run func(context.Context) (any, error)
+}
+
+func (contextCommand) Name() string                                       { return "context" }
+func (c contextCommand) Run(ctx context.Context, _ *cmd.App) (any, error) { return c.run(ctx) }
+
+func TestRunCommandContext(t *testing.T) {
+	app, _ := newMockApp(t, "postgres")
+	type key struct{}
+	ctx := context.WithValue(t.Context(), key{}, "value")
+	require.NoError(t, app.RegisterCommand(contextCommand{run: func(got context.Context) (any, error) {
+		require.Equal(t, ctx, got)
+		return got.Value(key{}), nil
+	}}))
+	result, err := app.RunCommand(ctx, "owner", "context")
+	require.NoError(t, err)
+	require.Equal(t, "value", result)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = app.RunCommand(canceled, "owner", "context")
+	require.ErrorIs(t, err, context.Canceled)
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/go-hypercube/go-hypercube/cmd"
@@ -12,6 +13,11 @@ import (
 // framework-owned commands (e.g. built-in dev/debug commands) rather
 // than ones contributed by a plugin.
 func (app *App) RegisterCommand(cmds ...cmd.Command) error {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	if err := app.registrationErrorLocked(); err != nil {
+		return err
+	}
 	return app.registerCommandForNamespace(hostAppNamespace, cmds...)
 }
 
@@ -26,6 +32,10 @@ func (app *App) RegisterCommand(cmds ...cmd.Command) error {
 // replacement (e.g. a plugin overriding a default command), not an
 // error.
 func (app *App) registerCommandForNamespace(namespace string, cmds ...cmd.Command) error {
+	if err := validateRegistrations("command", cmds); err != nil {
+		return err
+	}
+
 	for _, c := range cmds {
 		namespaced := cmd.NewNamespaced(namespace, c)
 
@@ -53,18 +63,25 @@ func (app *App) registerCommandForNamespace(namespace string, cmds ...cmd.Comman
 // it returns whatever value and error the command's Run method produces,
 // letting commands hand back arbitrary results (e.g. a report struct, a
 // count, a generated ID) to the caller of RunCommand.
-func (app *App) RunCommand(namespace, cmdName string) (any, error) {
+func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (any, error) {
+	if err := app.executionError(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	command, ok := app.cmds.Get(namespace, cmdName)
 	if !ok {
 		return nil, fmt.Errorf("command %q not found in namespace %q", cmdName, namespace)
 	}
-	return command.Run(cmd.NewAppForCmd(
+	return command.Run(ctx, cmd.NewAppForCmd(
 		&cmd.Options{
-			Cmd:       command,
-			Database:  app.database,
-			Cache:     app.cache,
-			Logger:    app.logger.With("namespace", namespace, "command", command.Name()),
-			Container: app.services,
+			Cmd:             command,
+			Database:        app.database,
+			DatabaseDialect: app.Dialect(),
+			Cache:           app.cache,
+			Logger:          app.logger.With("namespace", namespace, "command", command.Name()),
+			Container:       app.services,
 		},
 	))
 }
