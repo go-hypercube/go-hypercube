@@ -9,6 +9,7 @@ import (
 	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/go-hypercube/go-hypercube/app/testdata/mysqlmigration"
 	"github.com/go-hypercube/go-hypercube/internal/dbstore"
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/go-hypercube/go-hypercube/plugin"
@@ -33,6 +34,16 @@ func TestRegisterMigration(t *testing.T) {
 	assert.Equal(t, "0001_a", got[0].Item.MigrationName)
 	assert.Equal(t, hostAppNamespace, got[1].Namespace)
 	assert.Equal(t, "0002_b", got[1].Item.MigrationName)
+}
+
+func TestRegisterMigrationFromFsUsesDatabaseDialect(t *testing.T) {
+	app, _ := newMockApp(t, "mysql")
+	require.NoError(t, app.RegisterMigrationFromFs(mysqlmigration.Files))
+
+	migrations := app.Migrations()
+	require.Len(t, migrations, 1)
+	require.Equal(t, []string{`INSERT INTO messages(body) VALUES ('it\'s fine');`}, migrations[0].Item.Up)
+	require.Equal(t, []string{"DELETE FROM messages;"}, migrations[0].Item.Down)
 }
 
 func TestRegisterMigrationForNamespace_Appends(t *testing.T) {

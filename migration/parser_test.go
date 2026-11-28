@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -174,7 +175,7 @@ func TestSplitStatements(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := splitStatements(tt.section)
+			got, err := splitStatements(tt.section, "")
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				return
@@ -372,7 +373,7 @@ func TestSplitUpDown(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			up, down, err := splitUpDown(tt.content)
+			up, down, err := splitUpDown(tt.content, "")
 
 			if tt.wantErr != "" {
 				require.Error(t, err)
@@ -471,6 +472,32 @@ func TestSQLQuotedSemicolons(t *testing.T) {
 			m, err := ParseRawMigration("001", "-- +migrate up\n"+sql+"\n-- +migrate down\nSELECT 2;")
 			require.NoError(t, err)
 			require.Equal(t, []string{sql}, m.Up)
+			require.Equal(t, []string{"SELECT 2;"}, m.Down)
+		})
+	}
+}
+
+func TestParseRawMigrationWithDialect(t *testing.T) {
+	tests := []struct {
+		name    string
+		dialect database.Dialect
+		sql     string
+	}{
+		{"Postgres nested arrays", database.Postgres, `SELECT ARRAY[ARRAY[1], ARRAY[2]];`},
+		{"Postgres bracket in array string", database.Postgres, `SELECT ARRAY[']'];`},
+		{"Postgres backslash at end of regular string", database.Postgres, `SELECT 'C:\';`},
+		{"Postgres escape string", database.Postgres, `SELECT E'it\'s; fine';`},
+		{"MySQL escaped apostrophe", database.MySQL, `INSERT INTO messages(body) VALUES ('it\'s; fine');`},
+		{"MySQL escaped double quote", database.MySQL, `SELECT "a\"b;c";`},
+		{"MySQL backslash at end of identifier", database.MySQL, "SELECT 1 AS `name\\`;"},
+		{"SQLite bracket identifier", database.SQLite, `SELECT [semi;colon];`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := "-- +migrate up\n" + tt.sql + "\nSELECT 1;\n-- +migrate down\nSELECT 2;"
+			m, err := ParseRawMigrationWithDialect("001", content, tt.dialect)
+			require.NoError(t, err)
+			require.Equal(t, []string{tt.sql, "SELECT 1;"}, m.Up)
 			require.Equal(t, []string{"SELECT 2;"}, m.Down)
 		})
 	}

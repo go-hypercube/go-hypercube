@@ -49,7 +49,7 @@ func (app *App) RegisterMigration(migrations ...*migration.Migration) error {
 // Returns an error if the embedded filesystem cannot be read or any
 // migration file fails to parse.
 func (app *App) RegisterMigrationFromFs(files embed.FS) error {
-	migrationFiles, err := migration.ExtractFromEmbedFs(files)
+	migrationFiles, err := migration.ExtractFromEmbedFsWithDialect(files, app.dialect)
 	if err != nil {
 		return err
 	}

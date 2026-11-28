@@ -1,10 +1,15 @@
 package migration
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/go-hypercube/go-hypercube/database"
+)
 
 // sqlState recognizes quoted strings/identifiers, dollar-quoted bodies and SQL
 // comments. Only an unquoted semicolon ends a statement.
 type sqlState struct {
+	dialect        database.Dialect // Empty uses the quoting rules shared by the original parser APIs.
 	quote          byte
 	escapedLiteral bool
 	dollar         string
@@ -66,13 +71,15 @@ func (s *sqlState) advance(text string, i int) (int, bool) {
 	case strings.HasPrefix(rest, "/*"):
 		s.blockDepth = 1
 		return 2, false
-	case c == '\'' || c == '"' || c == '`':
+	case c == '\'' || c == '"':
 		s.quote = c
-		s.escapedLiteral = c == '\'' && i > 0 && (text[i-1] == 'E' || text[i-1] == 'e') && (i < 2 || !sqlIdentifierByte(text[i-2]))
-	case c == '[':
+		s.escapedLiteral = s.dialect == database.MySQL ||
+			c == '\'' && (s.dialect == "" || s.dialect == database.Postgres) && hasEscapeStringPrefix(text, i)
+	case c == '`' && s.dialect != database.Postgres:
+		s.quote = c
+	case c == '[' && (s.dialect == "" || s.dialect == database.SQLite):
 		s.quote = ']'
-		s.escapedLiteral = false
-	case c == '$':
+	case c == '$' && (s.dialect == "" || s.dialect == database.Postgres):
 		if tag := dollarTag(rest); tag != "" {
 			s.dollar = tag
 			return len(tag), false
@@ -81,6 +88,11 @@ func (s *sqlState) advance(text string, i int) (int, bool) {
 		return 1, true
 	}
 	return 1, false
+}
+
+// hasEscapeStringPrefix reports whether the quote at i follows a standalone E.
+func hasEscapeStringPrefix(text string, i int) bool {
+	return i > 0 && (text[i-1] == 'E' || text[i-1] == 'e') && (i < 2 || !sqlIdentifierByte(text[i-2]))
 }
 
 // dollarTag returns the leading dollar-quote delimiter, or an empty string if

@@ -3,6 +3,8 @@ package migration
 import (
 	"fmt"
 	"strings"
+
+	"github.com/go-hypercube/go-hypercube/database"
 )
 
 // ParseRawMigration parses the contents of a migration file into a Migration.
@@ -73,8 +75,22 @@ import (
 //
 // Returns an error when the migration does not contain a valid "up" or "down"
 // section, or when the migration content cannot be parsed.
+// Use ParseRawMigrationWithDialect for database-specific quoting rules.
 func ParseRawMigration(migrationName, content string) (*Migration, error) {
-	up, down, err := splitUpDown(content)
+	return parseRawMigration(migrationName, content, "")
+}
+
+// ParseRawMigrationWithDialect parses a migration using the dialect's default
+// quoting rules, including MySQL backslash escapes and SQLite bracket quotes.
+func ParseRawMigrationWithDialect(migrationName, content string, dialect database.Dialect) (*Migration, error) {
+	if err := dialect.Validate(); err != nil {
+		return nil, fmt.Errorf("parse migration %q: %w", migrationName, err)
+	}
+	return parseRawMigration(migrationName, content, dialect)
+}
+
+func parseRawMigration(migrationName, content string, dialect database.Dialect) (*Migration, error) {
+	up, down, err := splitUpDown(content, dialect)
 	if err != nil {
 		return nil, fmt.Errorf("parse migration: %w in %q", err, migrationName)
 	}
@@ -88,12 +104,12 @@ func ParseRawMigration(migrationName, content string) (*Migration, error) {
 // splitUpDown parses migration sections into Up and Down statements, recognizing
 // section markers only outside SQL quotes, comments, and explicit statement blocks.
 // It rejects duplicate or empty sections and unbalanced quotes, comments, or blocks.
-func splitUpDown(content string) (up, down []string, err error) {
+func splitUpDown(content string, dialect database.Dialect) (up, down []string, err error) {
 	const markerUp = "-- +migrate up"
 	const markerDown = "-- +migrate down"
 	var buf strings.Builder
 	var section string
-	var state sqlState
+	state := sqlState{dialect: dialect}
 	inBlock := false
 	seen := make(map[string]bool)
 	flush := func() error {
@@ -101,7 +117,7 @@ func splitUpDown(content string) (up, down []string, err error) {
 			buf.Reset()
 			return nil
 		}
-		statements, err := splitStatements(buf.String())
+		statements, err := splitStatements(buf.String(), dialect)
 		if err != nil {
 			return err
 		}
@@ -169,10 +185,10 @@ func splitUpDown(content string) (up, down []string, err error) {
 
 // splitStatements keeps semicolons inside quoted values, comments and explicit
 // statement blocks. Unbalanced blocks or quoted text are rejected.
-func splitStatements(section string) ([]string, error) {
+func splitStatements(section string, dialect database.Dialect) ([]string, error) {
 	var statements []string
 	var buf strings.Builder
-	var state sqlState
+	state := sqlState{dialect: dialect}
 	inBlock, hasSQL := false, false
 	flush := func() {
 		if hasSQL {
