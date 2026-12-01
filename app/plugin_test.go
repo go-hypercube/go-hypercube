@@ -30,10 +30,10 @@ func TestUsePlugin(t *testing.T) {
 	})
 
 	t.Run("rejects use after Setup", func(t *testing.T) {
-		app := &App{didSetup: true}
+		app := &App{phase: phaseSetup}
 		err := app.UsePlugin(&fakePlugin{name: "auth"})
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "cannot add or use a plugin after setting up the framework")
+		assert.ErrorIs(t, err, ErrRegistryFrozen)
 	})
 
 	t.Run("rejects plugin named after the reserved host-app namespace", func(t *testing.T) {

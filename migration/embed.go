@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/go-hypercube/go-hypercube/database"
 )
 
 // ExtractFromEmbedFs parses every *.sql file in the root of the given embed.FS.
@@ -100,7 +102,11 @@ import (
 //
 // A migration is invalid when its required "up" or "down" section is missing
 // or does not contain any SQL statements.
-func ExtractFromEmbedFs(files embed.FS) ([]*Migration, error) {
+// The dialect is required and selects the database's default quoting rules.
+func ExtractFromEmbedFs(files embed.FS, dialect database.Dialect) ([]*Migration, error) {
+	if err := dialect.Validate(); err != nil {
+		return nil, fmt.Errorf("load migrations: %w", err)
+	}
 	entries, err := files.ReadDir(".")
 	if err != nil {
 		return nil, fmt.Errorf("read migration dir: %w", err)
@@ -125,7 +131,7 @@ func ExtractFromEmbedFs(files embed.FS) ([]*Migration, error) {
 			return nil, fmt.Errorf("read migration %q: %w", fname, err)
 		}
 
-		m, err := ParseRawMigration(fname, string(b))
+		m, err := ParseRawMigration(fname, string(b), dialect)
 		if err != nil {
 			return nil, fmt.Errorf("parse migration %q: %w", fname, err)
 		}

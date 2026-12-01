@@ -48,7 +48,7 @@ type schedulingPlugin struct {
 	bootErr     error
 }
 
-func (p *schedulingPlugin) Register(app *plugin.App) (*plugin.Registration, error) {
+func (p *schedulingPlugin) Register(ctx context.Context, app *plugin.App) (*plugin.Registration, error) {
 	p.registerApp = app
 	if err := app.ScheduleDispatch("0 0 1 1 *", "send-email", []byte(p.name+":register"), job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}); err != nil {
 		return nil, err
@@ -56,7 +56,7 @@ func (p *schedulingPlugin) Register(app *plugin.App) (*plugin.Registration, erro
 	return &plugin.Registration{Jobs: []job.Job{dispatchJob{}}}, nil
 }
 
-func (p *schedulingPlugin) Boot(app *plugin.App) error {
+func (p *schedulingPlugin) Boot(ctx context.Context, app *plugin.App) error {
 	p.bootApp = app
 	if err := app.ScheduleDispatch("0 0 1 1 *", "send-email", []byte(p.name+":boot"), job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}); err != nil {
 		return err
@@ -77,11 +77,11 @@ func TestPluginScheduler(t *testing.T) {
 		{fakePlugin: fakePlugin{name: "second"}},
 	}
 	require.NoError(t, app.UsePlugin(plugins[0], plugins[1]))
-	require.NoError(t, app.Setup())
+	require.NoError(t, app.Setup(t.Context()))
 	require.Len(t, app.scheduler.Jobs(), 2)
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Boot(t.Context()))
 	require.Len(t, app.scheduler.Jobs(), 4)
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Boot(t.Context()))
 	require.Len(t, app.scheduler.Jobs(), 4, "repeated Boot must not duplicate schedules")
 	sc.Start()
 	config := job.DispatchConfig{Delay: time.Second, VisibilityTimeout: 2 * time.Minute}
@@ -131,9 +131,9 @@ func TestSchedulerBootFailure(t *testing.T) {
 	bootErr := errors.New("plugin boot failed")
 	p := &schedulingPlugin{fakePlugin: fakePlugin{name: "broken"}, bootErr: bootErr}
 	require.NoError(t, app.UsePlugin(p))
-	require.NoError(t, app.Setup())
-	require.ErrorIs(t, app.Boot(), bootErr)
-	require.False(t, app.didBoot)
+	require.NoError(t, app.Setup(t.Context()))
+	require.ErrorIs(t, app.Boot(t.Context()), bootErr)
+	require.False(t, app.phase == phaseBooted)
 }
 
 func TestSchedulerShutdownCancelsDispatch(t *testing.T) {
@@ -151,10 +151,10 @@ func TestSchedulerShutdownCancelsDispatch(t *testing.T) {
 			require.NoError(t, sc.Shutdown())
 		}
 	}()
-	err = app.ScheduleDispatch("invalid", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"})
+	err = app.ScheduleDispatch("invalid", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"})
 	require.ErrorIs(t, err, gocron.ErrCronJobParse)
 	require.Empty(t, sc.Jobs())
-	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
+	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
 	sc.Start()
 	require.NoError(t, sc.Jobs()[0].RunNow())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -183,7 +183,7 @@ func TestPluginSchedulingRequiresHostScheduler(t *testing.T) {
 	app, _ := newMockApp(t, "")
 	p := &schedulingPlugin{fakePlugin: fakePlugin{name: "missing-scheduler"}}
 	require.NoError(t, app.UsePlugin(p))
-	require.ErrorIs(t, app.Setup(), ErrSchedulerUnavailable)
+	require.ErrorIs(t, app.Setup(t.Context()), ErrSchedulerUnavailable)
 	require.Nil(t, app.scheduler)
 }
 
@@ -192,7 +192,7 @@ type directSchedulingPlugin struct {
 	runs chan string
 }
 
-func (p *directSchedulingPlugin) Register(app *plugin.App) (*plugin.Registration, error) {
+func (p *directSchedulingPlugin) Register(ctx context.Context, app *plugin.App) (*plugin.Registration, error) {
 	err := app.Schedule("0 0 1 1 *", func(ctx context.Context) error {
 		select {
 		case p.runs <- "register":
@@ -204,7 +204,7 @@ func (p *directSchedulingPlugin) Register(app *plugin.App) (*plugin.Registration
 	return &plugin.Registration{}, err
 }
 
-func (p *directSchedulingPlugin) Boot(app *plugin.App) error {
+func (p *directSchedulingPlugin) Boot(ctx context.Context, app *plugin.App) error {
 	return app.Schedule("0 0 1 1 *", func(ctx context.Context) error {
 		select {
 		case p.runs <- "boot":
@@ -222,14 +222,14 @@ func TestPluginDirectScheduling(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 	q := &dispatchQueue{Queue: base.queue, err: errors.New("queue must not be used")}
 	app, err := New(&Options{
-		Config: base.config, Database: base.database, Cache: base.cache,
+		Config: base.config, Database: base.database, DatabaseDialect: base.dialect, Cache: base.cache,
 		Logger: base.logger, Queue: q, Scheduler: sc,
 	})
 	require.NoError(t, err)
 	p := &directSchedulingPlugin{fakePlugin: fakePlugin{name: "direct"}, runs: make(chan string, 2)}
 	require.NoError(t, app.UsePlugin(p))
-	require.NoError(t, app.Setup())
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Setup(t.Context()))
+	require.NoError(t, app.Boot(t.Context()))
 	require.Empty(t, app.Jobs(), "direct tasks need no job registration")
 	sc.Start()
 	for _, scheduled := range sc.Jobs() {
@@ -262,8 +262,8 @@ func TestScheduleConfigurationAndNamespaceIsolation(t *testing.T) {
 	first := &schedulingPlugin{fakePlugin: fakePlugin{name: "first"}}
 	second := &schedulingPlugin{fakePlugin: fakePlugin{name: "second"}}
 	require.NoError(t, app.UsePlugin(first, second))
-	require.NoError(t, app.Setup())
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Setup(t.Context()))
+	require.NoError(t, app.Boot(t.Context()))
 	require.Len(t, first.registerApp.ScheduledJobs(), 2)
 	require.Len(t, first.bootApp.ScheduledJobs(), 2)
 	require.Len(t, second.registerApp.ScheduledJobs(), 2)
@@ -294,7 +294,7 @@ func TestScheduleConfigurationAndNamespaceIsolation(t *testing.T) {
 	require.Len(t, first.bootApp.ScheduledJobs(), 2)
 
 	dispatchID := uuid.New()
-	require.NoError(t, first.bootApp.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{
+	require.NoError(t, first.bootApp.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{
 		ID: dispatchID, Name: "daily-email", Tags: []string{"daily"},
 	}))
 	require.Len(t, first.bootApp.ScheduledJobs(), 3)
@@ -302,7 +302,7 @@ func TestScheduleConfigurationAndNamespaceIsolation(t *testing.T) {
 
 	hostID := uuid.New()
 	require.NoError(t, app.Schedule("0 0 1 1 *", task, scheduler.JobConfig{ID: hostID, Name: "host-cleanup"}))
-	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
+	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
 	hostJobs := sc.JobsInNamespace(hostAppNamespace)
 	require.Len(t, hostJobs, 2)
 	for _, scheduled := range hostJobs {
@@ -334,7 +334,7 @@ func TestSchedulingRejectsEmptyOwner(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 	task := func(context.Context) error { return nil }
 	require.ErrorIs(t, app.schedule("0 0 1 1 *", "", task, scheduler.JobConfig{Name: "send-email"}), scheduler.ErrEmptyNamespace)
-	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}), scheduler.ErrEmptyNamespace)
+	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}), scheduler.ErrEmptyNamespace)
 	require.Empty(t, sc.Jobs())
 }
 
@@ -346,9 +346,9 @@ func TestSchedulingRequiresName(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 	task := func(context.Context) error { return nil }
 	require.ErrorIs(t, app.Schedule("0 0 1 1 *", task, scheduler.JobConfig{}), scheduler.ErrEmptyName)
-	require.ErrorIs(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
+	require.ErrorIs(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
 	require.ErrorIs(t, app.schedule("0 0 1 1 *", "mail", task, scheduler.JobConfig{}), scheduler.ErrEmptyName)
-	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
+	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
 	require.Empty(t, sc.Jobs())
 }
 
@@ -361,9 +361,9 @@ func TestSchedulingOptionalID(t *testing.T) {
 	task := func(context.Context) error { return nil }
 	config := scheduler.JobConfig{Name: "cleanup"}
 	require.NoError(t, app.Schedule("0 0 1 1 *", task, config))
-	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, config))
+	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, config))
 	require.NoError(t, app.schedule("0 0 1 1 *", "mail", task, config))
-	require.NoError(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, DispatchConfig{}, config))
+	require.NoError(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, job.DispatchConfig{}, config))
 	jobs := sc.Jobs()
 	require.Len(t, jobs, 4)
 	seen := make(map[uuid.UUID]bool)
@@ -371,5 +371,29 @@ func TestSchedulingOptionalID(t *testing.T) {
 		require.NotEqual(t, uuid.Nil, scheduled.ID())
 		require.False(t, seen[scheduled.ID()])
 		seen[scheduled.ID()] = true
+	}
+}
+
+func TestScheduledDispatchReportsQueueFailure(t *testing.T) {
+	a, _ := newMockApp(t, "postgres")
+	sc, err := scheduler.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
+	a.scheduler = sc
+	cause := errors.New("enqueue failed")
+	a.queue = &dispatchQueue{err: cause}
+	require.NoError(t, a.RegisterJob(defaultDispatchJob{}))
+	result := make(chan error, 1)
+	require.NoError(t, a.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "dispatch-failure", Options: []gocron.JobOption{gocron.WithEventListeners(
+		gocron.AfterJobRuns(func(uuid.UUID, string) { result <- nil }),
+		gocron.AfterJobRunsWithError(func(_ uuid.UUID, _ string, err error) { result <- err }),
+	)}}))
+	sc.Start()
+	require.NoError(t, a.ScheduledJobs()[0].RunNow())
+	select {
+	case got := <-result:
+		require.ErrorIs(t, got, cause)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing scheduled dispatch result")
 	}
 }

@@ -33,22 +33,22 @@ func (q *dispatchQueue) Push(ctx context.Context, msgs ...*queue.Message) error 
 
 type dispatchJob struct{}
 
-func (dispatchJob) Name() string                     { return "send-email" }
-func (dispatchJob) Handle(*job.App, []byte) error    { return nil }
-func (dispatchJob) QueueName() string                { return "mail" }
-func (dispatchJob) VisibilityTimeout() time.Duration { return time.Minute }
+func (dispatchJob) Name() string                                   { return "send-email" }
+func (dispatchJob) Handle(context.Context, *job.App, []byte) error { return nil }
+func (dispatchJob) QueueName() string                              { return "mail" }
+func (dispatchJob) VisibilityTimeout() time.Duration               { return time.Minute }
 
 type dispatchPlugin struct {
 	fakePlugin
 	registeredApp *plugin.App
 }
 
-func (p *dispatchPlugin) Register(app *plugin.App) (*plugin.Registration, error) {
+func (p *dispatchPlugin) Register(ctx context.Context, app *plugin.App) (*plugin.Registration, error) {
 	p.registeredApp = app
 	return &plugin.Registration{Jobs: []job.Job{dispatchJob{}}}, nil
 }
 
-func (p *dispatchPlugin) Boot(app *plugin.App) error {
+func (p *dispatchPlugin) Boot(ctx context.Context, app *plugin.App) error {
 	return app.Dispatch(context.Background(), "send-email", []byte(p.name), job.DispatchConfig{})
 }
 
@@ -61,8 +61,8 @@ func TestPluginDispatch(t *testing.T) {
 		{fakePlugin: fakePlugin{name: "second"}},
 	}
 	require.NoError(t, app.UsePlugin(plugins[0], plugins[1]))
-	require.NoError(t, app.Setup())
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Setup(t.Context()))
+	require.NoError(t, app.Boot(t.Context()))
 	require.Len(t, q.messages, 2)
 	for _, p := range plugins {
 		var found bool
@@ -107,16 +107,16 @@ type defaultDispatchJob struct{ dispatchJob }
 func (defaultDispatchJob) QueueName() string                { return "" }
 func (defaultDispatchJob) VisibilityTimeout() time.Duration { return 0 }
 
-func TestFrameworkDispatchCompatibility(t *testing.T) {
+func TestFrameworkDispatchDefaults(t *testing.T) {
 	app, _ := newMockApp(t, "")
 	q := &dispatchQueue{Queue: app.queue}
 	app.queue = q
 	require.NoError(t, app.RegisterJob(defaultDispatchJob{}))
-	require.NoError(t, app.Dispatch(context.Background(), "send-email", nil, DispatchConfig{}))
+	require.NoError(t, app.Dispatch(context.Background(), "send-email", nil, job.DispatchConfig{}))
 	require.Len(t, q.messages, 1)
 	require.Equal(t, hostAppNamespace, q.messages[0].Namespace)
 	require.Equal(t, "default", q.messages[0].QueueName)
-	require.Zero(t, q.messages[0].VisibilityTimeout)
+	require.Equal(t, DefaultVisibilityTimeout, q.messages[0].VisibilityTimeout)
 }
 
 func TestPluginDispatchUnavailable(t *testing.T) {

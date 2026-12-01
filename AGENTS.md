@@ -2,10 +2,12 @@
 
 A batteries-included Go backend framework.
 
+WE ARE IN DEV stage and there is no current users we do not have to backward compatibility anything
+
 ## Coding Style & Patterns
 
 - Follow existing code patterns and keep changes focused.
-- Format Go code with `gofmt`.
+- Format Go code with `make fmt`.
 - Use `any` instead of `interface{}`.
 - Give every goroutine a clear owner and shutdown mechanism. Propagate
   `context.Context` for cancellable work and set timeouts where operations

@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"context"
+
 	"github.com/go-hypercube/go-hypercube/namespaced"
 )
 
@@ -15,7 +17,7 @@ type Command interface {
 
 	// Run executes the command's logic and returns a result value (which
 	// may be nil) and an error if execution failed.
-	Run(*App) (any, error)
+	Run(context.Context, *App) (any, error)
 }
 
 func NewNamespaced(namespace string, cmd Command) *namespaced.Namespaced[Command] {

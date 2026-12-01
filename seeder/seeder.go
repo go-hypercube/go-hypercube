@@ -4,7 +4,11 @@
 // and migrations are.
 package seeder
 
-import "github.com/go-hypercube/go-hypercube/namespaced"
+import (
+	"context"
+
+	"github.com/go-hypercube/go-hypercube/namespaced"
+)
 
 // Seeder is a named, runnable unit of database seeding logic. Run
 // receives an *App scoped to this seeder (with access to the database,
@@ -15,7 +19,7 @@ type Seeder interface {
 	Name() string
 
 	// Run executes the seeder's logic.
-	Run(*App) error
+	Run(context.Context, *App) error
 }
 
 func NewNamespaced(namespace string, s Seeder) *namespaced.Namespaced[Seeder] {

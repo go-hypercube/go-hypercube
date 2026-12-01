@@ -96,11 +96,13 @@ func (sc *Scheduler) Schedule(crontab string, task func(context.Context) error, 
 			return nil, fmt.Errorf("schedule task %q: %w", config.Name, ErrDuplicateID)
 		}
 	}
-	scheduled, err := sc.NewJob(gocron.CronJob(crontab, false), gocron.NewTask(func(ctx context.Context) {
-		if err := task(ctx); err != nil {
+	scheduled, err := sc.NewJob(gocron.CronJob(crontab, false), gocron.NewTask(func(ctx context.Context) error {
+		err := task(ctx)
+		if err != nil {
 			slog.Error("scheduled task failed", "id", config.ID, "name", config.Name,
 				"namespace", config.Namespace, "cron", crontab, "err", err)
 		}
+		return err
 	}), options...)
 	if err != nil {
 		return nil, fmt.Errorf("schedule task %q in namespace %q with cron %q: %w", config.Name, config.Namespace, crontab, err)

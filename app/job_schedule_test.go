@@ -13,13 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type recyclingAckQueue struct {
+	queue.Queue
+	acked int
+}
+
+func (q *recyclingAckQueue) Ack(_ context.Context, msgs ...*queue.Message) error {
+	for _, msg := range msgs {
+		*msg = queue.Message{}
+		q.acked++
+	}
+	return nil
+}
+
 func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 	app, _ := newMockApp(t, "")
 	sc, err := scheduler.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 	app.scheduler = sc
-	settlements := &workerQueue{}
+	// A successful settlement transfers ownership to the driver. Retained scopes
+	// and callbacks must work even when the driver immediately recycles the delivery.
+	settlements := &recyclingAckQueue{}
 	q := &scheduledQueue{Queue: settlements, deliveries: make(chan scheduledDelivery, 1)}
 	app.queue = q
 	namespaces := []string{hostAppNamespace, "first", "second"}
@@ -31,7 +46,7 @@ func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 	for _, namespace := range namespaces {
 		directIDs[namespace] = uuid.New()
 		dispatchIDs[namespace] = uuid.New()
-		j := &workerJob{name: "shared", handle: func(handler *job.App, _ []byte) error {
+		j := &workerJob{name: "shared", handle: func(ctx context.Context, handler *job.App, _ []byte) error {
 			handlers[namespace] = handler
 			if err := handler.Schedule("0 0 1 1 *", func(context.Context) error {
 				directRuns <- namespace
@@ -48,12 +63,12 @@ func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 			require.NoError(t, app.UsePlugin(&workerPlugin{fakePlugin: fakePlugin{name: namespace}, jobs: []job.Job{j}}))
 		}
 	}
-	require.NoError(t, app.Setup())
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Setup(t.Context()))
+	require.NoError(t, app.Boot(t.Context()))
 	for _, namespace := range namespaces {
-		app.processMessage(t.Context(), &queue.Message{Namespace: namespace, JobName: "shared", Attempt: 1})
+		app.processMessage(t.Context(), &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, Namespace: namespace, JobName: "shared", Attempt: 1})
 	}
-	require.Len(t, settlements.acked, 3, "all handlers must successfully create their schedules")
+	require.Equal(t, 3, settlements.acked, "all handlers must successfully create their schedules")
 	require.Len(t, sc.Jobs(), 6)
 	require.Empty(t, sc.JobsInNamespace("foreign"))
 	sc.Start()
@@ -61,6 +76,8 @@ func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 	defer cancel()
 	for _, namespace := range namespaces {
 		handler := handlers[namespace]
+		require.NoError(t, handler.Dispatch(ctx, "shared", nil, job.DispatchConfig{}))
+		require.Equal(t, namespace, (<-q.deliveries).msg.Namespace)
 		schedules := handler.ScheduledJobs()
 		require.Len(t, schedules, 2)
 		for _, other := range namespaces {
@@ -113,11 +130,11 @@ func TestJobSchedulingWithoutHostScheduler(t *testing.T) {
 	app, _ := newMockApp(t, "")
 	app.queue = &workerQueue{}
 	var handler *job.App
-	require.NoError(t, app.RegisterJob(&workerJob{name: "capture", handle: func(app *job.App, _ []byte) error {
+	require.NoError(t, app.RegisterJob(&workerJob{name: "capture", handle: func(ctx context.Context, app *job.App, _ []byte) error {
 		handler = app
 		return nil
 	}}))
-	app.processMessage(t.Context(), &queue.Message{Namespace: hostAppNamespace, JobName: "capture", Attempt: 1})
+	app.processMessage(t.Context(), &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, Namespace: hostAppNamespace, JobName: "capture", Attempt: 1})
 	require.NotNil(t, handler)
 	require.ErrorIs(t, handler.Schedule("0 0 1 1 *", func(context.Context) error { return nil }, scheduler.JobConfig{Name: "callback"}), ErrSchedulerUnavailable)
 	require.ErrorIs(t, handler.ScheduleDispatch("0 0 1 1 *", "capture", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "dispatch"}), ErrSchedulerUnavailable)

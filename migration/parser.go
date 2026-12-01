@@ -1,9 +1,10 @@
 package migration
 
 import (
-	"bufio"
 	"fmt"
 	"strings"
+
+	"github.com/go-hypercube/go-hypercube/database"
 )
 
 // ParseRawMigration parses the contents of a migration file into a Migration.
@@ -74,8 +75,12 @@ import (
 //
 // Returns an error when the migration does not contain a valid "up" or "down"
 // section, or when the migration content cannot be parsed.
-func ParseRawMigration(migrationName, content string) (*Migration, error) {
-	up, down, err := splitUpDown(content)
+// The dialect is required and selects the database's default quoting rules.
+func ParseRawMigration(migrationName, content string, dialect database.Dialect) (*Migration, error) {
+	if err := dialect.Validate(); err != nil {
+		return nil, fmt.Errorf("parse migration %q: %w", migrationName, err)
+	}
+	up, down, err := splitUpDown(content, dialect)
 	if err != nil {
 		return nil, fmt.Errorf("parse migration: %w in %q", err, migrationName)
 	}
@@ -86,43 +91,88 @@ func ParseRawMigration(migrationName, content string) (*Migration, error) {
 	}, nil
 }
 
-func splitUpDown(content string) (up, down []string, err error) {
-	const (
-		markerUp   = "-- +migrate up"
-		markerDown = "-- +migrate down"
-	)
-	var (
-		buf     strings.Builder
-		section string // "" | "up" | "down"
-	)
-	scanner := bufio.NewScanner(strings.NewReader(content))
-	flush := func() {
-		switch section {
-		case "up":
-			up = splitStatements(buf.String())
-		case "down":
-			down = splitStatements(buf.String())
+// splitUpDown parses migration sections into Up and Down statements, recognizing
+// section markers only outside SQL quotes, comments, and explicit statement blocks.
+// It rejects duplicate or empty sections and unbalanced quotes, comments, or blocks.
+func splitUpDown(content string, dialect database.Dialect) (up, down []string, err error) {
+	const markerUp = "-- +migrate up"
+	const markerDown = "-- +migrate down"
+	var buf strings.Builder
+	var section string
+	state := sqlState{dialect: dialect}
+	inBlock := false
+	seen := make(map[string]bool)
+	flush := func() error {
+		if section == "" {
+			buf.Reset()
+			return nil
+		}
+		statements, err := splitStatements(buf.String(), dialect)
+		if err != nil {
+			return err
+		}
+		if section == "up" {
+			up = statements
+		} else {
+			down = statements
 		}
 		buf.Reset()
+		return nil
 	}
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range strings.SplitAfterSeq(content, "\n") {
 		trimmed := strings.ToLower(strings.TrimSpace(line))
-		switch trimmed {
-		case markerUp:
-			flush()
-			section = "up"
-			continue
-		case markerDown:
-			flush()
-			section = "down"
-			continue
+		if state.plain() {
+			if !inBlock && (trimmed == markerUp || trimmed == markerDown) {
+				next := strings.TrimPrefix(trimmed, "-- +migrate ")
+				if seen[next] {
+					return nil, nil, fmt.Errorf("duplicate %q section", trimmed)
+				}
+				if err := flush(); err != nil {
+					return nil, nil, err
+				}
+				seen[next] = true
+				section = next
+				state = sqlState{dialect: dialect}
+				continue
+			}
 		}
-		buf.WriteString(line)
-		buf.WriteString("\n")
+		if section != "" && state.plain() {
+			switch trimmed {
+			case "-- +migrate statementbegin":
+				if inBlock {
+					return nil, nil, fmt.Errorf("nested StatementBegin")
+				}
+				inBlock = true
+				state = sqlState{dialect: dialect}
+			case "-- +migrate statementend":
+				if !inBlock {
+					return nil, nil, fmt.Errorf("StatementEnd without StatementBegin")
+				}
+				inBlock = false
+				state = sqlState{dialect: dialect}
+			}
+		}
+		if section != "" {
+			buf.WriteString(line)
+		}
+		for i := 0; i < len(line); {
+			// Preamble prose is not SQL, but comments must still hide markers.
+			// Reuse the SQL scanner for comments without interpreting prose quotes.
+			rest := line[i:]
+			n := 1
+			if section != "" || state.blockDepth > 0 || strings.HasPrefix(rest, "/*") || state.startsLineComment(rest) {
+				n, _ = state.advance(rest)
+			}
+			i += n
+		}
 	}
-	flush()
-	if err := scanner.Err(); err != nil {
+	if inBlock {
+		return nil, nil, fmt.Errorf("unterminated StatementBegin")
+	}
+	if !state.plain() {
+		return nil, nil, fmt.Errorf("unterminated SQL quote or comment")
+	}
+	if err := flush(); err != nil {
 		return nil, nil, err
 	}
 	if len(up) == 0 {
@@ -134,59 +184,60 @@ func splitUpDown(content string) (up, down []string, err error) {
 	return up, down, nil
 }
 
-// splitStatements splits a section's raw SQL into individual statements on
-// ';'. Lines between "-- +migrate StatementBegin" and "-- +migrate
-// StatementEnd" (case-insensitive, alone on their own line) are kept as a
-// single statement regardless of any ';' inside them — needed for function/
-// trigger bodies with internal BEGIN...END; blocks.
-func splitStatements(section string) []string {
-	const (
-		markerBegin = "-- +migrate statementbegin"
-		markerEnd   = "-- +migrate statementend"
-	)
-	var (
-		statements []string
-		buf        strings.Builder
-		inBlock    bool
-	)
+// splitStatements keeps semicolons inside quoted values, comments and explicit
+// statement blocks. Unbalanced blocks or quoted text are rejected.
+func splitStatements(section string, dialect database.Dialect) ([]string, error) {
+	var statements []string
+	var buf strings.Builder
+	state := sqlState{dialect: dialect}
+	inBlock, hasSQL := false, false
 	flush := func() {
-		s := strings.TrimSpace(buf.String())
-		if s != "" {
-			statements = append(statements, s)
+		if hasSQL {
+			statements = append(statements, strings.TrimSpace(buf.String()))
 		}
 		buf.Reset()
+		hasSQL = false
 	}
-	scanner := bufio.NewScanner(strings.NewReader(section))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range strings.SplitAfterSeq(section, "\n") {
 		trimmed := strings.ToLower(strings.TrimSpace(line))
-		switch trimmed {
-		case markerBegin:
-			inBlock = true
-			continue
-		case markerEnd:
-			inBlock = false
-			flush()
-			continue
-		}
-		if inBlock {
-			buf.WriteString(line)
-			buf.WriteString("\n")
-			continue
-		}
-		rest := line
-		for {
-			idx := strings.Index(rest, ";")
-			if idx == -1 {
-				buf.WriteString(rest)
-				buf.WriteString("\n")
-				break
+		if state.plain() {
+			switch trimmed {
+			case "-- +migrate statementbegin":
+				if inBlock {
+					return nil, fmt.Errorf("nested StatementBegin")
+				}
+				flush()
+				inBlock = true
+				state = sqlState{dialect: dialect}
+				continue
+			case "-- +migrate statementend":
+				if !inBlock {
+					return nil, fmt.Errorf("StatementEnd without StatementBegin")
+				}
+				inBlock = false
+				state = sqlState{dialect: dialect}
+				flush()
+				continue
 			}
-			buf.WriteString(rest[:idx+1])
-			flush()
-			rest = rest[idx+1:]
 		}
+		for i := 0; i < len(line); {
+			n, token := state.advance(line[i:])
+			if token == sqlContent {
+				hasSQL = true
+			}
+			buf.WriteString(line[i : i+n])
+			i += n
+			if token == sqlDelimiter && !inBlock {
+				flush()
+			}
+		}
+	}
+	if inBlock {
+		return nil, fmt.Errorf("unterminated StatementBegin")
+	}
+	if !state.plain() {
+		return nil, fmt.Errorf("unterminated SQL quote or comment")
 	}
 	flush()
-	return statements
+	return statements, nil
 }

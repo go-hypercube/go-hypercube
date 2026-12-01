@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/go-hypercube/go-hypercube/cache"
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/scheduler"
@@ -17,8 +18,9 @@ import (
 type App struct {
 	plugin Plugin
 
-	DB    *sql.DB
-	Cache cache.Cache
+	DB      *sql.DB
+	Dialect database.Dialect
+	Cache   cache.Cache
 
 	Logger *slog.Logger
 
@@ -31,11 +33,12 @@ type App struct {
 }
 
 type Options struct {
-	Plugin    Plugin
-	Database  *sql.DB
-	Cache     cache.Cache
-	Logger    *slog.Logger
-	Container *container.ServiceContainer
+	DatabaseDialect database.Dialect
+	Plugin          Plugin
+	Database        *sql.DB
+	Cache           cache.Cache
+	Logger          *slog.Logger
+	Container       *container.ServiceContainer
 	// Dispatch enqueues a job in this plugin's namespace. Supplied by the framework.
 	Dispatch func(context.Context, string, []byte, job.DispatchConfig) error
 	// Schedule schedules a callback for direct execution. Supplied by the framework.
@@ -50,6 +53,7 @@ type Options struct {
 
 func NewAppForPlugin(op *Options) *App {
 	return &App{
+		Dialect:            op.DatabaseDialect,
 		plugin:             op.Plugin,
 		DB:                 op.Database,
 		Cache:              op.Cache,

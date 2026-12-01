@@ -1,11 +1,15 @@
 package app
 
 import (
-	"database/sql"
+	"cmp"
+	"context"
 	"embed"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/go-hypercube/go-hypercube/internal/dbstore"
 
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/go-hypercube/go-hypercube/namespaced"
@@ -15,7 +19,23 @@ import (
 // namespace (both framework-owned and plugin-owned), in registration
 // order. Use migration.NamespacedSlice's own helpers (GetNamespace,
 // GroupByNamespace, Namespaces, etc.) to filter or group the result.
-func (app *App) Migrations() namespaced.NamespacedSlice[*migration.Migration] { return app.migrations }
+func (app *App) Migrations() namespaced.NamespacedSlice[*migration.Migration] {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	result := snapshotEntries(app.migrations)
+	for _, entry := range result {
+		entry.Item = cloneMigration(entry.Item)
+	}
+	return result
+}
+
+// migrationRegistry snapshots the slice under the registration lock. Its entries
+// are immutable after registration, so migration SQL can run without the lock.
+func (app *App) migrationRegistry() namespaced.NamespacedSlice[*migration.Migration] {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	return slices.Clone(app.migrations)
+}
 
 // RegisterMigration registers migrations under the framework's own
 // reserved namespace (frameworkDevNamespace), as opposed to a plugin's
@@ -23,6 +43,11 @@ func (app *App) Migrations() namespaced.NamespacedSlice[*migration.Migration] { 
 // for framework-owned migrations rather than ones contributed by a
 // plugin.
 func (app *App) RegisterMigration(migrations ...*migration.Migration) error {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	if err := app.registrationErrorLocked(); err != nil {
+		return err
+	}
 	return app.registerMigrationForNamespace(hostAppNamespace, migrations...)
 }
 
@@ -35,7 +60,7 @@ func (app *App) RegisterMigration(migrations ...*migration.Migration) error {
 // Returns an error if the embedded filesystem cannot be read or any
 // migration file fails to parse.
 func (app *App) RegisterMigrationFromFs(files embed.FS) error {
-	migrationFiles, err := migration.ExtractFromEmbedFs(files)
+	migrationFiles, err := migration.ExtractFromEmbedFs(files, app.dialect)
 	if err != nil {
 		return err
 	}
@@ -60,8 +85,14 @@ func (app *App) RegisterMigrationFromFs(files embed.FS) error {
 // within this same call — registering none of the given migrations if
 // any collision of either kind is found.
 func (app *App) registerMigrationForNamespace(namespace string, migrations ...*migration.Migration) error {
+	if err := validateRegistrations("migration", migrations); err != nil {
+		return err
+	}
 	seenInBatch := make(map[string]struct{}, len(migrations))
 	for _, m := range migrations {
+		if err := app.dbStore().ValidateMigrationKey(namespace, m.MigrationName); err != nil {
+			return err
+		}
 		if app.migrations.Contains(namespace, m.MigrationName) {
 			return fmt.Errorf("migration %q is already registered in namespace %q", m.MigrationName, namespace)
 		}
@@ -73,82 +104,32 @@ func (app *App) registerMigrationForNamespace(namespace string, migrations ...*m
 
 	namespacedMigrations := make([]*namespaced.Namespaced[*migration.Migration], len(migrations))
 	for i, m := range migrations {
-		namespacedMigrations[i] = migration.NewNamespaced(namespace, m)
+		namespacedMigrations[i] = migration.NewNamespaced(namespace, cloneMigration(m))
 	}
 	app.migrations = append(app.migrations, namespacedMigrations...)
 	return nil
 }
 
-// migrationsTable is the name of the bookkeeping table the framework
-// uses to record which (namespace, migration name) pairs have already
-// been applied. It is created lazily on first use.
-const migrationsTable = "hypercube_migrations"
-
 // ensureMigrationsTable creates the tracking table if it does not
 // already exist. Safe to call repeatedly.
-func (app *App) ensureMigrationsTable() error {
-	_, err := app.database.Exec(fmt.Sprintf(`
-		CREATE TABLE IF NOT EXISTS %s (
-			namespace TEXT NOT NULL,
-			name      TEXT NOT NULL,
-			applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (namespace, name)
-		)`, migrationsTable))
-	return err
+func (app *App) ensureMigrationsTable(ctx context.Context) error {
+	return app.dbStore().EnsureMigrationsTable(ctx)
 }
 
-type appliedMigrationEntry struct {
-	namespace string
-	name      string
-	appliedAt time.Time
-}
-
-// isApplied reports whether the migration (namespace, name) has already
+// isMigrationApplied reports whether the migration (namespace, name) has already
 // been recorded as applied.
-func (app *App) isApplied(namespace, name string) (bool, error) {
-	dbDriver := app.readDbDriver()
-	query := fmt.Sprintf(
-		`SELECT EXISTS(SELECT 1 FROM %s WHERE namespace = %s AND name = %s)`,
-		migrationsTable, dbDriver.placeholder(1), dbDriver.placeholder(2),
-	)
-	var exists bool
-	if err := app.database.QueryRow(query, namespace, name).Scan(&exists); err != nil {
-		return false, err
-	}
-	return exists, nil
+func (app *App) isMigrationApplied(ctx context.Context, namespace, name string) (bool, error) {
+	return app.dbStore().IsMigrationApplied(ctx, namespace, name)
 }
 
-// markApplied records that (namespace, name) has been applied.
-func (app *App) markApplied(namespace, name string) error {
-	dbDriver := app.readDbDriver()
-	query := fmt.Sprintf(
-		`INSERT INTO %s (namespace, name) VALUES (%s, %s)`,
-		migrationsTable, dbDriver.placeholder(1), dbDriver.placeholder(2),
-	)
-	_, err := app.database.Exec(query, namespace, name)
-	return err
+// recordAppliedMigration records that (namespace, name) has been applied.
+func (app *App) recordAppliedMigration(ctx context.Context, namespace, name string) error {
+	return app.dbStore().RecordAppliedMigration(ctx, namespace, name)
 }
 
-// markReverted removes the applied record for (namespace, name).
-func (app *App) markReverted(namespace, name string) error {
-	dbDriver := app.readDbDriver()
-	query := fmt.Sprintf(
-		`DELETE FROM %s WHERE namespace = %s AND name = %s`,
-		migrationsTable, dbDriver.placeholder(1), dbDriver.placeholder(2),
-	)
-	_, err := app.database.Exec(query, namespace, name)
-	return err
-}
-
-// runStatements executes each SQL statement in statements in order, inside
-// the given transaction.
-func runStatements(tx *sql.Tx, statements []string) error {
-	for _, stmt := range statements {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("exec statement %q: %w", stmt, err)
-		}
-	}
-	return nil
+// deleteAppliedMigrationRecord removes the applied record for (namespace, name).
+func (app *App) deleteAppliedMigrationRecord(ctx context.Context, namespace, name string) error {
+	return app.dbStore().DeleteAppliedMigrationRecord(ctx, namespace, name)
 }
 
 // RunMigrationsUpTo applies, in ascending Name order, every not-yet-applied
@@ -161,19 +142,22 @@ func runStatements(tx *sql.Tx, statements []string) error {
 // applying any migration along the way fails — in which case migrations
 // before the failure remain applied and the caller should inspect the
 // error to decide whether to retry or roll back manually.
-func (app *App) RunMigrationsUpTo(namespace, target string) error {
-	if err := app.ensureMigrationsTable(); err != nil {
+func (app *App) RunMigrationsUpTo(ctx context.Context, namespace, target string) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
+	ordered := app.migrationRegistry().GetNamespace(namespace)
+	if err := app.ensureMigrationsTable(ctx); err != nil {
 		return fmt.Errorf("ensure migrations table: %w", err)
 	}
 
-	ordered := app.migrations.GetNamespace(namespace) // sorted by Name
 	targetIdx := indexOfMigration(ordered, target)
 	if targetIdx == -1 {
 		return fmt.Errorf("migration %q not found in namespace %q", target, namespace)
 	}
 
 	for _, m := range ordered[:targetIdx+1] {
-		applied, err := app.isApplied(namespace, m.MigrationName)
+		applied, err := app.isMigrationApplied(ctx, namespace, m.MigrationName)
 		if err != nil {
 			return fmt.Errorf("check applied state of %q: %w", m.MigrationName, err)
 		}
@@ -181,19 +165,8 @@ func (app *App) RunMigrationsUpTo(namespace, target string) error {
 			continue
 		}
 
-		tx, err := app.database.Begin()
-		if err != nil {
-			return fmt.Errorf("begin tx for %q: %w", m.MigrationName, err)
-		}
-		if err := runStatements(tx, m.Up); err != nil {
-			_ = tx.Rollback()
+		if err := app.dbStore().ApplyMigration(ctx, namespace, m.MigrationName, m.Up); err != nil {
 			return fmt.Errorf("apply %q/%q: %w", namespace, m.MigrationName, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit %q/%q: %w", namespace, m.MigrationName, err)
-		}
-		if err := app.markApplied(namespace, m.MigrationName); err != nil {
-			return fmt.Errorf("record applied %q/%q: %w", namespace, m.MigrationName, err)
 		}
 	}
 	return nil
@@ -201,63 +174,40 @@ func (app *App) RunMigrationsUpTo(namespace, target string) error {
 
 // RunMigrationsDownTo reverts, in descending Name order, every applied
 // migration registered under namespace that comes *after* target, so
-// that target becomes the most-recently-applied migration in namespace.
+// that target becomes the highest applied migration name in namespace.
 // Migrations at or before target, and migrations that were never
 // applied, are left untouched.
 //
 // Pass an empty target to revert every applied migration in namespace.
 //
 // Returns an error if namespace has a non-empty target that doesn't
-// name a registered migration, or if reverting any migration fails —
+// name a registered and applied migration, if a selected history entry is
+// unregistered, or if reverting any migration fails —
 // in which case migrations before the failure remain reverted and the
 // caller should inspect the error before retrying.
-func (app *App) RunMigrationsDownTo(namespace, target string) error {
-	if err := app.ensureMigrationsTable(); err != nil {
+func (app *App) RunMigrationsDownTo(ctx context.Context, namespace, target string) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
+	registry := app.migrationRegistry()
+	if err := app.ensureMigrationsTable(ctx); err != nil {
 		return fmt.Errorf("ensure migrations table: %w", err)
 	}
-
-	ordered := app.migrations.GetNamespace(namespace) // sorted by Name ascending
-
-	startIdx := 0 // empty target means revert everything
+	if target != "" && !registry.Contains(namespace, target) {
+		return fmt.Errorf("migration %q not found in namespace %q", target, namespace)
+	}
+	applied, err := app.appliedMigrations(ctx, namespace)
+	if err != nil {
+		return fmt.Errorf("read applied state for namespace %q: %w", namespace, err)
+	}
 	if target != "" {
-		targetIdx := indexOfMigration(ordered, target)
-		if targetIdx == -1 {
-			return fmt.Errorf(
-				"migration %q not found in namespace %q",
-				target,
-				namespace,
-			)
+		if !slices.ContainsFunc(applied, func(entry *dbstore.MigrationEntry) bool { return entry.Name == target }) {
+			return fmt.Errorf("migration %q is not applied in namespace %q", target, namespace)
 		}
-		startIdx = targetIdx + 1
+		applied = slices.DeleteFunc(applied, func(entry *dbstore.MigrationEntry) bool { return entry.Name <= target })
 	}
-
-	// Revert from the newest migration back down to (but not including) target.
-	for i := len(ordered) - 1; i >= startIdx; i-- {
-		m := ordered[i]
-		applied, err := app.isApplied(namespace, m.MigrationName)
-		if err != nil {
-			return fmt.Errorf("check applied state of %q: %w", m.MigrationName, err)
-		}
-		if !applied {
-			continue
-		}
-
-		tx, err := app.database.Begin()
-		if err != nil {
-			return fmt.Errorf("begin tx for %q: %w", m.MigrationName, err)
-		}
-		if err := runStatements(tx, m.Down); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("revert %q/%q: %w", namespace, m.MigrationName, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit revert %q/%q: %w", namespace, m.MigrationName, err)
-		}
-		if err := app.markReverted(namespace, m.MigrationName); err != nil {
-			return fmt.Errorf("record reverted %q/%q: %w", namespace, m.MigrationName, err)
-		}
-	}
-	return nil
+	slices.SortFunc(applied, func(a, b *dbstore.MigrationEntry) int { return strings.Compare(b.Name, a.Name) })
+	return app.revertApplied(ctx, registry, applied)
 }
 
 // indexOfMigration returns the index of the migration named name within
@@ -289,8 +239,11 @@ func indexOfMigration(ordered []*migration.Migration, migrationName string) int 
 //
 // Returns the first error encountered from RunMigrationsUpTo, leaving
 // namespaces migrated so far in their newly-applied state.
-func (app *App) MigrateAllUp() error {
-	if !app.didSetup {
+func (app *App) MigrateAllUp(ctx context.Context) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
+	if !app.isSetup() {
 		return fmt.Errorf("cannot migrate before setting up the framework; did you forget to call Setup()")
 	}
 
@@ -299,7 +252,7 @@ func (app *App) MigrateAllUp() error {
 	// Plugins first, in their already-resolved dependency order.
 	for _, p := range app.plugins {
 		namespace := p.Name()
-		if err := app.migrateNamespaceUpToLatest(namespace); err != nil {
+		if err := app.migrateNamespaceUpToLatest(ctx, namespace); err != nil {
 			return err
 		}
 		migrated[namespace] = struct{}{}
@@ -312,7 +265,7 @@ func (app *App) MigrateAllUp() error {
 		if _, done := migrated[namespace]; done {
 			continue
 		}
-		if err := app.migrateNamespaceUpToLatest(namespace); err != nil {
+		if err := app.migrateNamespaceUpToLatest(ctx, namespace); err != nil {
 			return err
 		}
 	}
@@ -322,13 +275,13 @@ func (app *App) MigrateAllUp() error {
 // migrateNamespaceUpToLatest applies every not-yet-applied migration in
 // namespace, up to the newest one registered. It is a no-op if
 // namespace has no registered migrations.
-func (app *App) migrateNamespaceUpToLatest(namespace string) error {
+func (app *App) migrateNamespaceUpToLatest(ctx context.Context, namespace string) error {
 	ordered := app.migrations.GetNamespace(namespace)
 	if len(ordered) == 0 {
 		return nil
 	}
 	latest := ordered[len(ordered)-1].MigrationName
-	return app.RunMigrationsUpTo(namespace, latest)
+	return app.RunMigrationsUpTo(ctx, namespace, latest)
 }
 
 // MigrateAllDown reverts every applied migration across every
@@ -345,81 +298,82 @@ func (app *App) migrateNamespaceUpToLatest(namespace string) error {
 // MigrateAllDown must be called after Setup(); it returns an error if
 // Setup() has not run yet.
 //
-// Returns the first error encountered from RunMigrationsDownTo, leaving
-// namespaces torn down so far in their newly-reverted state.
-func (app *App) MigrateAllDown() error {
-	if !app.didSetup {
+// A missing registration anywhere in history aborts teardown before the first
+// rollback. An execution error leaves earlier successful rollbacks committed.
+func (app *App) MigrateAllDown(ctx context.Context) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
+	if !app.isSetup() {
 		return fmt.Errorf("cannot migrate before setting up the framework; did you forget to call Setup()")
 	}
 
-	pluginNamespaces := make(map[string]struct{}, len(app.plugins))
-	for _, p := range app.plugins {
-		pluginNamespaces[p.Name()] = struct{}{}
+	if err := app.ensureMigrationsTable(ctx); err != nil {
+		return fmt.Errorf("ensure migrations table: %w", err)
+	}
+	applied, err := app.dbStore().AppliedMigrations(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
 	}
 
-	// Non-plugin namespaces first (sorted, for determinism), since
-	// nothing in app.plugins depends on them by definition.
-	for _, namespace := range app.migrations.Namespaces() {
-		if _, isPlugin := pluginNamespaces[namespace]; isPlugin {
-			continue
-		}
-		if err := app.RunMigrationsDownTo(namespace, ""); err != nil {
-			return err
-		}
+	// Non-plugin namespaces rank first. Dependents rank before their plugins.
+	rank := make(map[string]int, len(app.plugins))
+	for i, p := range app.plugins {
+		rank[p.Name()] = len(app.plugins) - i
 	}
-
-	// Then plugin namespaces in reverse dependency order: app.plugins
-	// is sorted dependency-first by initPlugins (dependencies before
-	// dependents), so walking it backwards tears down dependents before
-	// the dependencies they rely on.
-	for i := len(app.plugins) - 1; i >= 0; i-- {
-		namespace := app.plugins[i].Name()
-		if err := app.RunMigrationsDownTo(namespace, ""); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	slices.SortFunc(applied, func(a, b *dbstore.MigrationEntry) int {
+		return cmp.Or(cmp.Compare(rank[a.Namespace], rank[b.Namespace]),
+			strings.Compare(a.Namespace, b.Namespace), strings.Compare(b.Name, a.Name))
+	})
+	return app.revertApplied(ctx, app.migrations, applied)
 }
 
-// RollbackSteps reverts the steps most-recently-applied migrations in
-// namespace, ordered by when they were actually applied (not by
-// namespace/name order) — so a migration applied out of order is
-// still rolled back in the correct chronological sequence.
-//
-// If steps is greater than or equal to the number of currently applied
-// migrations in namespace, every applied migration is reverted (same
-// effect as RunMigrationsDownTo(namespace, "")). If steps is zero or
-// negative, RollbackSteps is a no-op.
-//
-// Returns an error if reading the current applied state fails, or if
-// reverting any migration fails — in which case migrations already
-// reverted before the failure remain reverted.
-func (app *App) RollbackSteps(namespace string, steps int) error {
+// RollbackSteps reverts up to steps migrations in descending application-time
+// order, with descending name as a deterministic tie-breaker. Missing registered
+// migrations are rejected before any selected migration is reverted.
+// Each migration and its history deletion share a transaction. Nonpositive
+// steps do nothing. Databases with implicit DDL commits cannot provide atomic DDL.
+// Call App.AppliedMigrations to inspect the currently applied migrations before
+// choosing how many steps to roll back; the most recently applied appear first.
+func (app *App) RollbackSteps(ctx context.Context, namespace string, steps int) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
 	if steps <= 0 {
 		return nil
 	}
 
-	if err := app.ensureMigrationsTable(); err != nil {
+	registry := app.migrationRegistry()
+	if err := app.ensureMigrationsTable(ctx); err != nil {
 		return fmt.Errorf("ensure migrations table: %w", err)
 	}
 
-	appliedEntries, err := app.appliedMigrations(namespace)
+	appliedEntries, err := app.appliedMigrations(ctx, namespace)
 	if err != nil {
 		return fmt.Errorf("read applied state for namespace %q: %w", namespace, err)
 	}
-	if len(appliedEntries) == 0 {
-		return nil
-	}
+	return app.revertApplied(ctx, registry, appliedEntries[:min(steps, len(appliedEntries))])
+}
 
-	var target string
-	if steps >= len(appliedEntries) {
-		target = "" // revert every applied migration
-	} else {
-		target = appliedEntries[len(appliedEntries)-steps-1].name
+// revertApplied validates the entire selection before executing it in caller-supplied order.
+func (app *App) revertApplied(ctx context.Context, registry namespaced.NamespacedSlice[*migration.Migration], entries []*dbstore.MigrationEntry) error {
+	type key struct{ namespace, name string }
+	byKey := make(map[key]*migration.Migration, len(registry))
+	for _, registration := range registry {
+		byKey[key{registration.Namespace, registration.Item.Name()}] = registration.Item
 	}
-
-	return app.RunMigrationsDownTo(namespace, target)
+	for _, entry := range entries {
+		if byKey[key{entry.Namespace, entry.Name}] == nil {
+			return fmt.Errorf("migration %q not registered in namespace %q", entry.Name, entry.Namespace)
+		}
+	}
+	for _, entry := range entries {
+		m := byKey[key{entry.Namespace, entry.Name}]
+		if err := app.dbStore().RevertMigration(ctx, entry.Namespace, entry.Name, m.Down); err != nil {
+			return fmt.Errorf("revert %q/%q: %w", entry.Namespace, entry.Name, err)
+		}
+	}
+	return nil
 }
 
 // MigrationStatus describes a single registered migration's position
@@ -449,27 +403,25 @@ type NamespaceMigrationState struct {
 // frameworkDevNamespace) in sorted order.
 //
 // MigrationState reads the tracking table directly rather than calling
-// isApplied per migration, so it reflects the database's current state
+// isMigrationApplied per migration, so it reflects the database's current state
 // in a single query per namespace even for namespaces with many
 // migrations.
 //
-// Returns an error if the migrations table doesn't exist yet (call
-// ensureMigrationsTable first, e.g. by running any migration) or the
-// query fails.
-func (app *App) MigrationState() ([]*NamespaceMigrationState, error) {
-	if !app.didSetup {
-		return nil, fmt.Errorf("cannot pull the migration state before setting up the framework; did you forget to call Setup()")
+// This is read-only. Before the history table exists, all registered migrations
+// are pending. Other query failures are returned.
+func (app *App) MigrationState(ctx context.Context) ([]*NamespaceMigrationState, error) {
+	if err := app.executionError(); err != nil {
+		return nil, err
 	}
-
-	if err := app.ensureMigrationsTable(); err != nil {
-		return nil, fmt.Errorf("ensure migrations table: %w", err)
+	if !app.isSetup() {
+		return nil, fmt.Errorf("cannot pull the migration state before setting up the framework; did you forget to call Setup()")
 	}
 
 	orderedNamespaces := app.orderedMigrationNamespaces()
 	result := make([]*NamespaceMigrationState, 0, len(orderedNamespaces))
 
 	for _, namespace := range orderedNamespaces {
-		state, err := app.namespaceMigrationState(namespace)
+		state, err := app.namespaceMigrationState(ctx, namespace)
 		if err != nil {
 			return nil, fmt.Errorf("get migration state for namespace %q: %w", namespace, err)
 		}
@@ -478,11 +430,13 @@ func (app *App) MigrationState() ([]*NamespaceMigrationState, error) {
 	return result, nil
 }
 
-// AppliedMigrations list all the applied migrations ordered
-// by `applied_at` in descending order, meaning the newest or most
-// recent records appear first
-func (app *App) AppliedMigrations() ([]*MigrationStatus, error) {
-	appliedMigrations, err := app.appliedMigrations("")
+// AppliedMigrations lists all applied migrations, newest first. It returns an
+// empty list when the database has no history table.
+func (app *App) AppliedMigrations(ctx context.Context) ([]*MigrationStatus, error) {
+	if err := app.executionError(); err != nil {
+		return nil, err
+	}
+	appliedMigrations, err := app.dbStore().ListAppliedMigrations(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -491,10 +445,10 @@ func (app *App) AppliedMigrations() ([]*MigrationStatus, error) {
 		result = append(
 			result,
 			&MigrationStatus{
-				Namespace: m.namespace,
-				Name:      m.name,
+				Namespace: m.Namespace,
+				Name:      m.Name,
 				Applied:   true,
-				AppliedAt: &m.appliedAt,
+				AppliedAt: &m.AppliedAt,
 			},
 		)
 	}
@@ -504,10 +458,10 @@ func (app *App) AppliedMigrations() ([]*MigrationStatus, error) {
 // namespaceMigrationState builds the MigrationState for a single
 // namespace by fetching all applied (name -> applied_at) pairs in one
 // query, then walking the namespace's registered migrations in order.
-func (app *App) namespaceMigrationState(namespace string) (*NamespaceMigrationState, error) {
+func (app *App) namespaceMigrationState(ctx context.Context, namespace string) (*NamespaceMigrationState, error) {
 	ordered := app.migrations.GetNamespace(namespace) // sorted by Name ascending
 
-	applied, err := app.appliedMigrations(namespace)
+	applied, err := app.dbStore().ListAppliedMigrations(ctx, &namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -517,17 +471,17 @@ func (app *App) namespaceMigrationState(namespace string) (*NamespaceMigrationSt
 		Statuses:  make([]MigrationStatus, 0, len(ordered)),
 	}
 
-	isApplied := func(name string) *time.Time {
+	migrationAppliedAt := func(name string) *time.Time {
 		for _, m := range applied {
-			if m.name == name {
-				return &m.appliedAt
+			if m.Name == name {
+				return &m.AppliedAt
 			}
 		}
 		return nil
 	}
 
 	for _, m := range ordered {
-		appliedAt := isApplied(m.MigrationName)
+		appliedAt := migrationAppliedAt(m.MigrationName)
 		status := MigrationStatus{
 			Namespace: namespace,
 			Name:      m.MigrationName,
@@ -544,39 +498,11 @@ func (app *App) namespaceMigrationState(namespace string) (*NamespaceMigrationSt
 	return state, nil
 }
 
-// appliedMigrations returns a slice of appliedMigrationEntry structs ordered in
+// appliedMigrations returns a slice of dbstore.MigrationEntry structs ordered in
 // descending order, meaning the newest or most recent records appear first.
 // It reflects migrations currently recorded as applied under the given namespace.
-// Pass empty string to get all the entries.
-func (app *App) appliedMigrations(namespace string) ([]*appliedMigrationEntry, error) {
-	query := strings.Builder{}
-	fmt.Fprintf(&query, "SELECT namespace, name, applied_at FROM %s", migrationsTable)
-	if namespace != "" {
-		fmt.Fprintf(&query, " WHERE namespace = %s", app.readDbDriver().placeholder(1))
-	}
-	query.WriteString(" ORDER By applied_at DESC")
-
-	rows, err := app.database.Query(query.String(), namespace)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []*appliedMigrationEntry
-	for rows.Next() {
-		var namespace string
-		var name string
-		var appliedAt time.Time
-		if err := rows.Scan(&namespace, &name, &appliedAt); err != nil {
-			return nil, err
-		}
-		result = append(result, &appliedMigrationEntry{
-			namespace: namespace,
-			name:      name,
-			appliedAt: appliedAt,
-		})
-	}
-	return result, rows.Err()
+func (app *App) appliedMigrations(ctx context.Context, namespace string) ([]*dbstore.MigrationEntry, error) {
+	return app.dbStore().AppliedMigrations(ctx, &namespace)
 }
 
 // orderedMigrationNamespaces returns the namespaces that have at least

@@ -25,6 +25,6 @@ type DispatchConfig struct {
 
 	// VisibilityTimeout overrides the visibility timeout for this single message.
 	// Non-zero wins over the job's declaration; zero falls back to the job
-	// declaration and finally to the driver default.
+	// declaration and finally to the framework default.
 	VisibilityTimeout time.Duration
 }

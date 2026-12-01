@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"errors"
 
 	"github.com/go-hypercube/go-hypercube/cmd"
@@ -33,11 +34,11 @@ type Plugin interface {
 
 	// Register performs the plugin's registration logic and returns a
 	// Registration handle.
-	Register(app *App) (*Registration, error)
+	Register(ctx context.Context, app *App) (*Registration, error)
 
 	// Boot executes the plugin's startup logic after all dependencies
 	// are resolved and registered.
-	Boot(app *App) error
+	Boot(ctx context.Context, app *App) error
 }
 
 type Registration struct {
@@ -54,4 +55,10 @@ type Registration struct {
 type DependencyDesc struct {
 	ID      string
 	Version string
+}
+
+// Shutdowner releases resources owned by a plugin, including goroutines. Hooks
+// must honor ctx and tolerate cleanup after partially completed Register or Boot.
+type Shutdowner interface {
+	Shutdown(ctx context.Context, app *App) error
 }

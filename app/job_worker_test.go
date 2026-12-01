@@ -10,17 +10,18 @@ import (
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/plugin"
 	"github.com/go-hypercube/go-hypercube/queue"
+	memoryqueue "github.com/go-hypercube/hypercube-queue-memory"
 	"github.com/stretchr/testify/require"
 )
 
 type workerJob struct {
 	name   string
-	handle func(*job.App, []byte) error
+	handle func(context.Context, *job.App, []byte) error
 }
 
 func (j *workerJob) Name() string { return j.name }
-func (j *workerJob) Handle(app *job.App, payload []byte) error {
-	return j.handle(app, payload)
+func (j *workerJob) Handle(ctx context.Context, app *job.App, payload []byte) error {
+	return j.handle(ctx, app, payload)
 }
 func (*workerJob) MaxAttempts() int                 { return 2 }
 func (*workerJob) Backoff(int) time.Duration        { return time.Second }
@@ -32,7 +33,7 @@ type workerPlugin struct {
 	app  *plugin.App
 }
 
-func (p *workerPlugin) Register(app *plugin.App) (*plugin.Registration, error) {
+func (p *workerPlugin) Register(ctx context.Context, app *plugin.App) (*plugin.Registration, error) {
 	p.app = app
 	return &plugin.Registration{Jobs: p.jobs}, nil
 }
@@ -99,7 +100,7 @@ func TestWorkerNamespaceRoutingAndFollowUpDispatch(t *testing.T) {
 	app.queue = q
 	seen := make(map[string][]string)
 	makeJob := func(namespace string) job.Job {
-		return &workerJob{name: "shared", handle: func(app *job.App, payload []byte) error {
+		return &workerJob{name: "shared", handle: func(ctx context.Context, app *job.App, payload []byte) error {
 			seen[namespace] = append(seen[namespace], string(payload))
 			if string(payload) == "parent" {
 				return app.Dispatch(ctx, "shared", []byte("child"), job.DispatchConfig{})
@@ -111,8 +112,8 @@ func TestWorkerNamespaceRoutingAndFollowUpDispatch(t *testing.T) {
 	first := &workerPlugin{fakePlugin: fakePlugin{name: "first"}, jobs: []job.Job{makeJob("first")}}
 	second := &workerPlugin{fakePlugin: fakePlugin{name: "second"}, jobs: []job.Job{makeJob("second")}}
 	require.NoError(t, app.UsePlugin(first, second))
-	require.NoError(t, app.Setup())
-	require.NoError(t, app.Boot())
+	require.NoError(t, app.Setup(t.Context()))
+	require.NoError(t, app.Boot(t.Context()))
 	require.NoError(t, app.Dispatch(ctx, "shared", []byte("parent"), job.DispatchConfig{}))
 	require.NoError(t, first.app.Dispatch(ctx, "shared", []byte("parent"), job.DispatchConfig{}))
 	require.NoError(t, second.app.Dispatch(ctx, "shared", []byte("parent"), job.DispatchConfig{}))
@@ -137,14 +138,14 @@ func TestWorkerNamespaceRetryAndDeadLetter(t *testing.T) {
 	app.queue = q
 	seen := make(map[string]int)
 	for _, namespace := range []string{hostAppNamespace, "first", "second"} {
-		j := &workerJob{name: "shared", handle: func(*job.App, []byte) error {
+		j := &workerJob{name: "shared", handle: func(_ context.Context, _ *job.App, _ []byte) error {
 			seen[namespace]++
 			return errors.New(namespace + " failed")
 		}}
 		require.NoError(t, app.registerJobForNamespace(namespace, j))
-		require.NoError(t, app.dispatch(ctx, namespace, "shared", nil, DispatchConfig{}))
+		require.NoError(t, app.dispatch(ctx, namespace, "shared", nil, job.DispatchConfig{}))
 	}
-	require.NoError(t, q.Push(ctx, &queue.Message{QueueName: "default", Namespace: "unknown", JobName: "shared"}))
+	require.NoError(t, q.Push(ctx, &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, QueueName: "default", Namespace: "unknown", JobName: "shared"}))
 	require.NoError(t, app.Worker(ctx, WorkerOptions{QueueName: "default", Concurrency: 1}))
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.Equal(t, map[string]int{hostAppNamespace: 2, "first": 2, "second": 2}, seen)
@@ -173,7 +174,7 @@ func TestJobDispatchContextErrorsAndIsolation(t *testing.T) {
 	q := &dispatchQueue{}
 	app.queue = q
 	var handlerApp *job.App
-	j := &workerJob{name: "shared", handle: func(app *job.App, _ []byte) error {
+	j := &workerJob{name: "shared", handle: func(ctx context.Context, app *job.App, _ []byte) error {
 		handlerApp = app
 		return nil
 	}}
@@ -182,7 +183,7 @@ func TestJobDispatchContextErrorsAndIsolation(t *testing.T) {
 	// Use a settlement-capable queue for the parent delivery.
 	settlements := &workerQueue{}
 	app.queue = settlements
-	app.processMessage(t.Context(), &queue.Message{Namespace: "first", JobName: "shared", Attempt: 1})
+	app.processMessage(t.Context(), &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, Namespace: "first", JobName: "shared", Attempt: 1})
 	app.queue = q
 	require.NotNil(t, handlerApp)
 	config := job.DispatchConfig{Delay: time.Second, VisibilityTimeout: 2 * time.Minute}
@@ -222,8 +223,98 @@ func TestJobRegistrationValidation(t *testing.T) {
 			require.Same(t, original, app.Jobs()[0].Item, "invalid batches must not replace existing jobs")
 			p := &workerPlugin{fakePlugin: fakePlugin{name: "invalid"}, jobs: []job.Job{&workerJob{name: "valid"}, tc.job}}
 			require.NoError(t, app.UsePlugin(p))
-			require.ErrorIs(t, app.Setup(), tc.err)
+			require.ErrorIs(t, app.Setup(t.Context()), tc.err)
 			require.Empty(t, app.Jobs().GetNamespace("invalid"))
 		})
 	}
+}
+
+type plainJob struct {
+	name   string
+	handle func(context.Context) error
+}
+
+func (j plainJob) Name() string                                           { return j.name }
+func (j plainJob) Handle(ctx context.Context, _ *job.App, _ []byte) error { return j.handle(ctx) }
+func (plainJob) Backoff(int) time.Duration                                { return 0 }
+func (plainJob) MaxAttempts() int                                         { return 2 }
+func TestWorkerRecoversPanicAndContinues(t *testing.T) {
+	a, _ := newMockApp(t, "postgres")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	// The actual queue has an intentionally tiny default. Dispatch must stamp a
+	// safe explicit lease rather than inheriting that driver default.
+	q := memoryqueue.New(memoryqueue.WithDefaultVisibilityTimeout(time.Nanosecond))
+	a.queue = q
+	attempts := 0
+	require.NoError(t, a.RegisterJob(plainJob{name: "panic-once", handle: func(context.Context) error {
+		attempts++
+		if attempts == 1 {
+			panic("first attempt")
+		}
+		cancel()
+		return nil
+	}}))
+	require.NoError(t, a.Dispatch(ctx, "panic-once", nil, job.DispatchConfig{}))
+	require.NoError(t, a.Worker(ctx, WorkerOptions{QueueName: "default"}))
+	require.Equal(t, 2, attempts)
+	stats, err := q.Stats(t.Context(), "default")
+	require.NoError(t, err)
+	require.Zero(t, stats.InFlight)
+}
+
+func TestJobPanicCarriesStack(t *testing.T) {
+	err := handleJob(t.Context(), plainJob{handle: func(context.Context) error { panic("test panic") }}, nil, nil)
+	require.ErrorIs(t, err, ErrJobPanicked)
+	var recovered *JobPanicError
+	require.ErrorAs(t, err, &recovered)
+	require.Equal(t, "test panic", recovered.Value)
+	require.Contains(t, string(recovered.Stack), "TestJobPanicCarriesStack")
+}
+
+func TestHandlerBudgetReservesSettlementTime(t *testing.T) {
+	a, _ := newMockApp(t, "postgres")
+	a.queue = &contextQueue{}
+	op := WorkerOptions{JobTimeout: time.Minute, SettlementTimeout: 5 * time.Second}
+	budget, err := a.prepareLease(&queue.Message{VisibilityTimeout: 30 * time.Second}, op)
+	require.NoError(t, err)
+	require.Less(t, budget.handler+budget.settlement, 30*time.Second)
+	require.Equal(t, 5*time.Second, budget.settlement)
+}
+
+func TestMemoryQueueNoConcurrentRedelivery(t *testing.T) {
+	a, _ := newMockApp(t, "postgres")
+	q := memoryqueue.New(memoryqueue.WithPollingTimeout(0), memoryqueue.WithDefaultVisibilityTimeout(time.Nanosecond))
+	a.queue = q
+	require.NoError(t, a.RegisterJob(plainJob{name: "inspect", handle: func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.LessOrEqual(t, time.Until(deadline), time.Minute)
+		_, err := q.Pop(ctx, "default", 1)
+		require.ErrorIs(t, err, queue.ErrEmpty)
+		return nil
+	}}))
+	require.NoError(t, a.Dispatch(t.Context(), "inspect", nil, job.DispatchConfig{}))
+	deliveries, err := q.Pop(t.Context(), "default", 1)
+	require.NoError(t, err)
+	require.Equal(t, DefaultVisibilityTimeout, deliveries[0].VisibilityTimeout)
+	a.processMessage(t.Context(), deliveries[0])
+	stats, err := q.Stats(t.Context(), "default")
+	require.NoError(t, err)
+	require.Zero(t, stats.InFlight)
+}
+
+func TestWorkerDoesNotRenewBeforeExecution(t *testing.T) {
+	a, _ := newMockApp(t, "postgres")
+	q := &leaseTrackingQueue{contextQueue: &contextQueue{}}
+	a.queue = q
+	called := false
+	require.NoError(t, a.RegisterJob(plainJob{name: "run", handle: func(context.Context) error { called = true; return nil }}))
+	op := WorkerOptions{}
+	op.applyDefaults(a)
+	err := a.processMessageWithOptions(t.Context(), &queue.Message{Namespace: hostAppNamespace, JobName: "run", VisibilityTimeout: time.Minute}, op)
+	require.NoError(t, err)
+	require.True(t, called)
+	require.Zero(t, q.renewals)
+	require.True(t, q.acked)
 }
