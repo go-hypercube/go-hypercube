@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/go-co-op/gocron/v2"
+	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/google/uuid"
 )
@@ -37,13 +38,13 @@ func (app *App) schedule(crontab, namespace string, task func(context.Context) e
 
 // ScheduleDispatch schedules recurring enqueueing in the framework namespace.
 // Queue workers execute the job, including retries and dead-letter handling.
-func (app *App) ScheduleDispatch(crontab, jobName string, payload []byte, config DispatchConfig, schedule scheduler.JobConfig) error {
+func (app *App) ScheduleDispatch(crontab, jobName string, payload []byte, config job.DispatchConfig, schedule scheduler.JobConfig) error {
 	return app.scheduleDispatch(crontab, hostAppNamespace, jobName, payload, config, schedule)
 }
 
 // scheduleDispatch adds a recurring dispatch of jobName in namespace and wraps
 // scheduling errors with the job and namespace.
-func (app *App) scheduleDispatch(crontab, namespace, jobName string, payload []byte, config DispatchConfig, schedule scheduler.JobConfig) error {
+func (app *App) scheduleDispatch(crontab, namespace, jobName string, payload []byte, config job.DispatchConfig, schedule scheduler.JobConfig) error {
 	if err := app.executionError(); err != nil {
 		return err
 	}

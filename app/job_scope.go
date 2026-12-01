@@ -13,6 +13,8 @@ import (
 // forJob builds a job scope with shared services, delivery logging fields, and
 // dispatch and scheduling operations restricted to the message's namespace.
 func (app *App) forJob(j job.Job, msg *queue.Message, extendVisibility func(context.Context) error) *job.App {
+	// The scope may outlive this delivery, which belongs to the driver after settlement.
+	namespace := msg.Namespace
 	return job.NewAppForJob(&job.Options{
 		Job:              j,
 		Database:         app.database,
@@ -22,15 +24,15 @@ func (app *App) forJob(j job.Job, msg *queue.Message, extendVisibility func(cont
 		Container:        app.services,
 		ExtendVisibility: extendVisibility,
 		Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
-			return app.dispatch(ctx, msg.Namespace, name, payload, config)
+			return app.dispatch(ctx, namespace, name, payload, config)
 		},
 		Schedule: func(crontab string, task func(context.Context) error, config scheduler.JobConfig) error {
-			return app.schedule(crontab, msg.Namespace, task, config)
+			return app.schedule(crontab, namespace, task, config)
 		},
 		ScheduleDispatch: func(crontab, name string, payload []byte, config job.DispatchConfig, schedule scheduler.JobConfig) error {
-			return app.scheduleDispatch(crontab, msg.Namespace, name, payload, config, schedule)
+			return app.scheduleDispatch(crontab, namespace, name, payload, config, schedule)
 		},
-		ScheduledJobs:      func() []gocron.Job { return app.scheduledJobs(msg.Namespace) },
-		RemoveScheduledJob: func(id uuid.UUID) error { return app.removeScheduledJob(msg.Namespace, id) },
+		ScheduledJobs:      func() []gocron.Job { return app.scheduledJobs(namespace) },
+		RemoveScheduledJob: func(id uuid.UUID) error { return app.removeScheduledJob(namespace, id) },
 	})
 }

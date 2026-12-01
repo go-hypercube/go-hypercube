@@ -102,21 +102,11 @@ import (
 //
 // A migration is invalid when its required "up" or "down" section is missing
 // or does not contain any SQL statements.
-// Use ExtractFromEmbedFsWithDialect for database-specific quoting rules.
-func ExtractFromEmbedFs(files embed.FS) ([]*Migration, error) {
-	return extractFromEmbedFs(files, "")
-}
-
-// ExtractFromEmbedFsWithDialect loads migrations using the dialect's default
-// quoting rules. Files and section markers follow the ExtractFromEmbedFs format.
-func ExtractFromEmbedFsWithDialect(files embed.FS, dialect database.Dialect) ([]*Migration, error) {
+// The dialect is required and selects the database's default quoting rules.
+func ExtractFromEmbedFs(files embed.FS, dialect database.Dialect) ([]*Migration, error) {
 	if err := dialect.Validate(); err != nil {
 		return nil, fmt.Errorf("load migrations: %w", err)
 	}
-	return extractFromEmbedFs(files, dialect)
-}
-
-func extractFromEmbedFs(files embed.FS, dialect database.Dialect) ([]*Migration, error) {
 	entries, err := files.ReadDir(".")
 	if err != nil {
 		return nil, fmt.Errorf("read migration dir: %w", err)
@@ -141,7 +131,7 @@ func extractFromEmbedFs(files embed.FS, dialect database.Dialect) ([]*Migration,
 			return nil, fmt.Errorf("read migration %q: %w", fname, err)
 		}
 
-		m, err := parseRawMigration(fname, string(b), dialect)
+		m, err := ParseRawMigration(fname, string(b), dialect)
 		if err != nil {
 			return nil, fmt.Errorf("parse migration %q: %w", fname, err)
 		}

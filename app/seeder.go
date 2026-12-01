@@ -2,12 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/namespaced"
 	"github.com/go-hypercube/go-hypercube/seeder"
+	"github.com/google/uuid"
 )
+
+// ErrSeederRunning indicates that another run holds the database claim for this key.
+var ErrSeederRunning = errors.New("seeder already claimed")
 
 // Seeders returns all seeders registered with the app across every
 // namespace (both framework-owned and plugin-owned), in registration
@@ -46,6 +52,11 @@ func (app *App) registerSeederForNamespace(namespace string, seeders ...seeder.S
 		return err
 	}
 	for _, s := range seeders {
+		if err := app.dbStore().ValidateSeederKey(namespace, s.Name()); err != nil {
+			return err
+		}
+	}
+	for _, s := range seeders {
 		namespaced := seeder.NewNamespaced(namespace, s)
 
 		replaced := false
@@ -80,7 +91,7 @@ func (app *App) recordSeederRun(ctx context.Context, namespace, name string) err
 	return app.dbStore().RecordSeederRun(ctx, namespace, name)
 }
 
-// deleteSeederRunRecord removes the history record before a forced re-run.
+// deleteSeederRunRecord removes a completed seeder history record.
 // It does not delete any data created by the seeder.
 func (app *App) deleteSeederRunRecord(ctx context.Context, namespace, name string) error {
 	return app.dbStore().DeleteSeederRunRecord(ctx, namespace, name)
@@ -94,10 +105,20 @@ func (app *App) deleteSeederRunRecord(ctx context.Context, namespace, name strin
 // of prior state, and its run record is refreshed (cleared, then
 // re-recorded) rather than skipped or duplicated.
 //
-// Returns an error if no seeder matches (namespace, name), or if
-// running it fails — in which case no run record is written, so a
-// subsequent call (with or without force) will attempt it again.
+// A concurrent run of the same key returns ErrSeederRunning. A failed forced
+// rerun preserves its earlier success, so retry it with force=true.
 func (app *App) RunSeeder(ctx context.Context, namespace, name string, force bool) error {
+	if err := app.executionError(); err != nil {
+		return err
+	}
+	s, ok := app.Seeders().Get(namespace, name)
+	if !ok {
+		return fmt.Errorf("seeder %q not found in namespace %q", name, namespace)
+	}
+	return app.runSeeder(ctx, namespace, s, force)
+}
+
+func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder, force bool) (err error) {
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -105,10 +126,32 @@ func (app *App) RunSeeder(ctx context.Context, namespace, name string, force boo
 		return fmt.Errorf("ensure seeders table: %w", err)
 	}
 
-	s, ok := app.seeders.Get(namespace, name)
-	if !ok {
-		return fmt.Errorf("seeder %q not found in namespace %q", name, namespace)
+	name := s.Name()
+	token, err := uuid.NewRandom()
+	if err != nil {
+		return fmt.Errorf("generate seeder claim token: %w", err)
 	}
+	store := app.dbStore()
+	claimed, err := store.ClaimSeeder(ctx, namespace, name, token.String())
+	if err != nil {
+		return fmt.Errorf("claim seeder %q/%q: %w", namespace, name, err)
+	}
+	if !claimed {
+		return fmt.Errorf("%q/%q: %w", namespace, name, ErrSeederRunning)
+	}
+	// Once the callback has succeeded, an ambiguous history write must not
+	// release another runner to repeat its effects.
+	releaseClaim := true
+	defer func() {
+		if !releaseClaim {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if releaseErr := store.ReleaseSeeder(cleanup, namespace, name, token.String()); releaseErr != nil {
+			err = errors.Join(err, fmt.Errorf("release seeder claim %q/%q: %w", namespace, name, releaseErr))
+		}
+	}()
 
 	if !force {
 		ran, err := app.hasSeederRunRecord(ctx, namespace, name)
@@ -132,12 +175,17 @@ func (app *App) RunSeeder(ctx context.Context, namespace, name string, force boo
 		return fmt.Errorf("run seeder %q/%q: %w", namespace, name, err)
 	}
 
+	// A successful callback may already have committed its effects.
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if force {
-		if err := app.dbStore().ReplaceSeederRunRecord(ctx, namespace, name); err != nil {
-			return fmt.Errorf("replace run record for %q/%q: %w", namespace, name, err)
-		}
-	} else if err := app.recordSeederRun(ctx, namespace, name); err != nil {
-		return fmt.Errorf("record run for %q/%q: %w", namespace, name, err)
+		err = store.ReplaceSeederRunRecord(finish, namespace, name)
+	} else {
+		err = store.RecordSeederRun(finish, namespace, name)
+	}
+	if err != nil {
+		releaseClaim = false
+		return fmt.Errorf("record run for %q/%q (claim retained): %w", namespace, name, err)
 	}
 	return nil
 }
@@ -153,8 +201,12 @@ func (app *App) RunSeedersForNamespace(ctx context.Context, namespace string, fo
 	if err := app.executionError(); err != nil {
 		return err
 	}
-	for _, s := range app.seeders.GetNamespace(namespace) {
-		if err := app.RunSeeder(ctx, namespace, s.Name(), force); err != nil {
+	return app.runSeeders(ctx, namespace, app.Seeders().GetNamespace(namespace), force)
+}
+
+func (app *App) runSeeders(ctx context.Context, namespace string, seeders []seeder.Seeder, force bool) error {
+	for _, s := range seeders {
+		if err := app.runSeeder(ctx, namespace, s, force); err != nil {
 			return err
 		}
 	}
@@ -184,21 +236,9 @@ func (app *App) SeedAll(ctx context.Context, force bool) error {
 		return fmt.Errorf("cannot seed before setting up the framework; did you forget to call Setup()")
 	}
 
-	seeded := make(map[string]struct{}, len(app.plugins))
-
-	for _, p := range app.plugins {
-		namespace := p.Name()
-		if err := app.RunSeedersForNamespace(ctx, namespace, force); err != nil {
-			return err
-		}
-		seeded[namespace] = struct{}{}
-	}
-
-	for _, namespace := range app.seeders.Namespaces() {
-		if _, done := seeded[namespace]; done {
-			continue
-		}
-		if err := app.RunSeedersForNamespace(ctx, namespace, force); err != nil {
+	groups, namespaces := app.groupedSeeders()
+	for _, namespace := range namespaces {
+		if err := app.runSeeders(ctx, namespace, groups[namespace], force); err != nil {
 			return err
 		}
 	}
@@ -238,22 +278,17 @@ type NamespaceSeederState struct {
 // hasSeederRunRecord per seeder, so it reflects the database's current state in a
 // single query per namespace even for namespaces with many seeders.
 //
-// Returns an error if the seeders table doesn't exist yet (call
-// ensureSeedersTable first, e.g. by running any seeder) or the query
-// fails.
+// Before the first run all registered seeders are pending. Reading state
+// requires no schema changes.
 func (app *App) SeederState(ctx context.Context) ([]*NamespaceSeederState, error) {
 	if err := app.executionError(); err != nil {
 		return nil, err
 	}
-	if err := app.ensureSeedersTable(ctx); err != nil {
-		return nil, fmt.Errorf("ensure seeders table: %w", err)
-	}
-
-	orderedNamespaces := app.orderedSeederNamespaces()
+	groups, orderedNamespaces := app.groupedSeeders()
 	result := make([]*NamespaceSeederState, 0, len(orderedNamespaces))
 
 	for _, namespace := range orderedNamespaces {
-		state, err := app.namespaceSeederState(ctx, namespace)
+		state, err := app.namespaceSeederState(ctx, namespace, groups[namespace])
 		if err != nil {
 			return nil, fmt.Errorf("get seeder state for namespace %q: %w", namespace, err)
 		}
@@ -265,9 +300,7 @@ func (app *App) SeederState(ctx context.Context) ([]*NamespaceSeederState, error
 // namespaceSeederState builds the NamespaceSeederState for a single
 // namespace by fetching all run (name -> run_at) pairs in one query,
 // then walking the namespace's registered seeders in order.
-func (app *App) namespaceSeederState(ctx context.Context, namespace string) (*NamespaceSeederState, error) {
-	ordered := app.seeders.GetNamespace(namespace) // sorted by Name ascending
-
+func (app *App) namespaceSeederState(ctx context.Context, namespace string, ordered []seeder.Seeder) (*NamespaceSeederState, error) {
 	runTimes, err := app.seederRunTimes(ctx, namespace)
 	if err != nil {
 		return nil, err
@@ -302,33 +335,28 @@ func (app *App) seederRunTimes(ctx context.Context, namespace string) (map[strin
 	return app.dbStore().SeederRunTimes(ctx, namespace)
 }
 
-// orderedSeederNamespaces returns the namespaces that have at least one
-// registered seeder, ordered the same way SeedAll runs them: plugin
-// namespaces first (in app.plugins' dependency order), then any
-// remaining namespaces in sorted order.
-func (app *App) orderedSeederNamespaces() []string {
-	registered := make(map[string]struct{})
-	for _, namespace := range app.seeders.Namespaces() {
-		registered[namespace] = struct{}{}
-	}
+// groupedSeeders snapshots registrations and plugin order together, before any
+// database calls or seeder callbacks. Remaining namespaces follow in name order.
+func (app *App) groupedSeeders() (map[string][]seeder.Seeder, []string) {
+	app.stateMu.Lock()
+	registry := slices.Clone(app.seeders)
+	plugins := slices.Clone(app.plugins)
+	app.stateMu.Unlock()
 
-	seen := make(map[string]struct{}, len(app.plugins))
-	ordered := make([]string, 0, len(registered))
-
-	for _, p := range app.plugins {
+	groups := registry.GroupByNamespace()
+	ordered := make([]string, 0, len(groups))
+	seen := make(map[string]bool, len(plugins))
+	for _, p := range plugins {
 		namespace := p.Name()
-		if _, has := registered[namespace]; !has {
-			continue
+		if len(groups[namespace]) > 0 {
+			ordered = append(ordered, namespace)
+			seen[namespace] = true
 		}
-		ordered = append(ordered, namespace)
-		seen[namespace] = struct{}{}
 	}
-
-	for _, namespace := range app.seeders.Namespaces() { // already sorted
-		if _, done := seen[namespace]; done {
-			continue
+	for _, namespace := range registry.Namespaces() {
+		if !seen[namespace] {
+			ordered = append(ordered, namespace)
 		}
-		ordered = append(ordered, namespace)
 	}
-	return ordered
+	return groups, ordered
 }

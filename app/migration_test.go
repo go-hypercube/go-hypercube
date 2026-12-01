@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-hypercube/go-hypercube/app/testdata/mysqlmigration"
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/internal/dbstore"
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/go-hypercube/go-hypercube/plugin"
@@ -86,6 +88,45 @@ func TestEnsureMigrationsTable(t *testing.T) {
 	err := app.ensureMigrationsTable(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func expectPostgresMigrationTable(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations \( namespace TEXT NOT NULL, name TEXT NOT NULL,`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+}
+
+func TestPostgresMigrationKeys(t *testing.T) {
+	app, mock := newMockApp(t, "postgres")
+	expectPostgresMigrationTable(mock)
+	require.NoError(t, app.ensureMigrationsTable(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMySQLMigrationKeys(t *testing.T) {
+	app, mock := newMockApp(t, "mysql")
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations \( namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL,`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, app.ensureMigrationsTable(t.Context()))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMigrationHistoryKeyLimits(t *testing.T) {
+	app, mock := newMockApp(t, "mysql")
+	atLimit := strings.Repeat("🌍", 191)
+	m := &migration.Migration{MigrationName: atLimit}
+	require.NoError(t, app.registerMigrationForNamespace(atLimit, m))
+	tooLong := atLimit + "x"
+	err := app.registerMigrationForNamespace("new", m, &migration.Migration{MigrationName: tooLong})
+	require.ErrorContains(t, err, "764 bytes")
+	require.ErrorContains(t, app.registerMigrationForNamespace(tooLong, m), "764 bytes")
+	require.Len(t, app.Migrations(), 1)
+	// The store must also reject the key before opening a transaction or executing DDL.
+	err = app.dbStore().ApplyMigration(t.Context(), "owner", tooLong, []string{"CREATE TABLE t(id INT)"})
+	require.ErrorContains(t, err, "764 bytes")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	pg, _ := newMockApp(t, "postgres")
+	require.NoError(t, pg.registerMigrationForNamespace(tooLong, &migration.Migration{MigrationName: tooLong}))
 }
 
 func TestEnsureMigrationsTable_Error(t *testing.T) {
@@ -361,6 +402,14 @@ func TestRunMigrationsUpTo(t *testing.T) {
 
 // ---- RunMigrationsDownTo ----
 
+func migrationHistoryRows(keys ...[2]string) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{"namespace", "name", "applied_at"})
+	for _, key := range keys {
+		rows.AddRow(key[0], key[1], time.Unix(0, 0))
+	}
+	return rows
+}
+
 func TestRunMigrationsDownTo(t *testing.T) {
 	t.Run("reverts newest-first down to but not including target", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
@@ -373,9 +422,9 @@ func TestRunMigrationsDownTo(t *testing.T) {
 		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 
+		mock.ExpectQuery("SELECT namespace, name, applied_at").WithArgs("auth").
+			WillReturnRows(migrationHistoryRows([2]string{"auth", "0002"}, [2]string{"auth", "0001"}, [2]string{"auth", "0003"}))
 		// 0003 reverted first (descending order)
-		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0003").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 		mock.ExpectBegin()
 		mock.ExpectExec(`drop table c`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`DELETE FROM hypercube_migrations`).WithArgs("auth", "0003").
@@ -384,8 +433,6 @@ func TestRunMigrationsDownTo(t *testing.T) {
 		mock.ExpectCommit()
 
 		// 0002 reverted next
-		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0002").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 		mock.ExpectBegin()
 		mock.ExpectExec(`drop table b`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`DELETE FROM hypercube_migrations`).WithArgs("auth", "0002").
@@ -417,11 +464,9 @@ func TestRunMigrationsDownTo(t *testing.T) {
 		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 
+		mock.ExpectQuery("SELECT namespace, name, applied_at").WithArgs("auth").
+			WillReturnRows(migrationHistoryRows([2]string{"auth", "0001"}, [2]string{"auth", "0002"}))
 		// Latest migration is reverted first.
-		mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM hypercube_migrations WHERE namespace = \? AND name = \?\)`).
-			WithArgs("auth", "0002").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-
 		mock.ExpectBegin()
 		mock.ExpectExec(`drop table b`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
@@ -431,10 +476,6 @@ func TestRunMigrationsDownTo(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
 		mock.ExpectCommit()
-
-		mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM hypercube_migrations WHERE namespace = \? AND name = \?\)`).
-			WithArgs("auth", "0001").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
 		mock.ExpectBegin()
 		mock.ExpectExec(`drop table a`).
@@ -459,8 +500,8 @@ func TestRunMigrationsDownTo(t *testing.T) {
 
 		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0001").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectQuery("SELECT namespace, name, applied_at").WithArgs("auth").
+			WillReturnRows(migrationHistoryRows())
 		// no Begin/Exec/Commit/DELETE expected
 
 		err := app.RunMigrationsDownTo(t.Context(), "auth", "")
@@ -676,7 +717,7 @@ func TestAppliedTimes(t *testing.T) {
 		got, err := app.appliedMigrations(t.Context(), "auth")
 		require.NoError(t, err)
 		assert.True(t, assert.ObjectsAreEqualValues(
-			appliedMigrationEntry{
+			dbstore.MigrationEntry{
 				Namespace: "auth",
 				Name:      "0001",
 				AppliedAt: t1,
@@ -684,7 +725,7 @@ func TestAppliedTimes(t *testing.T) {
 			*got[0],
 		))
 		assert.True(t, assert.ObjectsAreEqualValues(
-			appliedMigrationEntry{
+			dbstore.MigrationEntry{
 				Namespace: "auth",
 				Name:      "0002",
 				AppliedAt: t2,
@@ -856,25 +897,26 @@ func TestNamespaceMigrationState(t *testing.T) {
 // ---- MigrationState ----
 
 func TestMigrationState(t *testing.T) {
-	t.Run("ensureMigrationsTable failure short-circuits", func(t *testing.T) {
+	t.Run("missing history returns pending without creating a table", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
+		require.NoError(t, app.RegisterMigration(&migration.Migration{MigrationName: "001"}))
 		app.phase = phaseSetup
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
-			WillReturnError(assert.AnError)
+		mock.ExpectQuery(`SELECT namespace, name, applied_at FROM hypercube_migrations`).
+			WithArgs(hostAppNamespace).
+			WillReturnError(errors.New("no such table: hypercube_migrations"))
 
-		_, err := app.MigrationState(t.Context())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "ensure migrations table")
+		states, err := app.MigrationState(t.Context())
+		require.NoError(t, err)
+		require.Len(t, states, 1)
+		require.Equal(t, 1, states[0].Pending)
+		require.False(t, states[0].Statuses[0].Applied)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("no namespaces registered returns empty slice, no error", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
 		app.phase = phaseSetup
-
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
 
 		got, err := app.MigrationState(t.Context())
 		require.NoError(t, err)
@@ -894,9 +936,6 @@ func TestMigrationState(t *testing.T) {
 		require.NoError(t, app.registerMigrationForNamespace(hostAppNamespace,
 			&migration.Migration{MigrationName: "0001"},
 		))
-
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
 
 		t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -931,8 +970,6 @@ func TestMigrationState(t *testing.T) {
 		app.phase = phaseSetup
 		require.NoError(t, app.registerMigrationForNamespace("auth", &migration.Migration{MigrationName: "0001"}))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`SELECT namespace, name, applied_at FROM hypercube_migrations`).
 			WillReturnError(assert.AnError)
 
@@ -1088,8 +1125,8 @@ func TestMigrateAllDown(t *testing.T) {
 		// hostAppNamespace first (only non-plugin namespace)
 		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT EXISTS`).WithArgs(hostAppNamespace, "0001").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectQuery("SELECT namespace, name, applied_at").WithoutArgs().
+			WillReturnRows(migrationHistoryRows([2]string{"pluginA", "0001"}, [2]string{hostAppNamespace, "0001"}, [2]string{"pluginB", "0001"}))
 		mock.ExpectBegin()
 		mock.ExpectExec(`drop table dev`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`DELETE FROM hypercube_migrations`).WithArgs(hostAppNamespace, "0001").
@@ -1098,10 +1135,6 @@ func TestMigrateAllDown(t *testing.T) {
 		mock.ExpectCommit()
 
 		// pluginB torn down before pluginA (reverse dependency order)
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("pluginB", "0001").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 		mock.ExpectBegin()
 		mock.ExpectExec(`drop table pb`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`DELETE FROM hypercube_migrations`).WithArgs("pluginB", "0001").
@@ -1109,10 +1142,6 @@ func TestMigrateAllDown(t *testing.T) {
 
 		mock.ExpectCommit()
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("pluginA", "0001").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 		mock.ExpectBegin()
 		mock.ExpectExec(`drop table pa`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`DELETE FROM hypercube_migrations`).WithArgs("pluginA", "0001").
@@ -1137,8 +1166,8 @@ func TestMigrateAllDown(t *testing.T) {
 
 		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT EXISTS`).WithArgs(hostAppNamespace, "0001").
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectQuery("SELECT namespace, name, applied_at").WithoutArgs().
+			WillReturnRows(migrationHistoryRows([2]string{"pluginA", "0001"}, [2]string{hostAppNamespace, "0001"}))
 		mock.ExpectBegin()
 		mock.ExpectExec(`bad sql`).WillReturnError(assert.AnError)
 		mock.ExpectRollback()
@@ -1160,7 +1189,7 @@ func TestRollbackSteps(t *testing.T) {
 				require.NoError(t, app.RegisterMigration(&migration.Migration{MigrationName: name, Down: []string{"DROP TABLE t" + name}}))
 			}
 			if steps > 0 {
-				mock.ExpectExec("CREATE TABLE IF NOT EXISTS").WillReturnResult(sqlmock.NewResult(0, 0))
+				expectPostgresMigrationTable(mock)
 				rows := sqlmock.NewRows([]string{"namespace", "name", "applied_at"})
 				for i, name := range names {
 					rows.AddRow("owner", name, time.Date(2026, 1, 3-i, 0, 0, 0, 0, time.UTC))
@@ -1182,9 +1211,25 @@ func TestRollbackSteps(t *testing.T) {
 func TestRollbackMissingMigrationPreflight(t *testing.T) {
 	app, mock := newMockApp(t, "postgres")
 	require.NoError(t, app.RegisterMigration(&migration.Migration{MigrationName: "003"}))
-	mock.ExpectExec("CREATE TABLE IF NOT EXISTS").WillReturnResult(sqlmock.NewResult(0, 0))
+	expectPostgresMigrationTable(mock)
 	mock.ExpectQuery("SELECT namespace, name, applied_at").WithArgs("owner").WillReturnRows(sqlmock.NewRows([]string{"namespace", "name", "applied_at"}).AddRow("owner", "003", time.Now()).AddRow("owner", "002", time.Now()))
 	require.ErrorContains(t, app.RollbackSteps(t.Context(), "owner", 2), "not registered")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMySQLAppliedMigrationsReadsEpochSeconds(t *testing.T) {
+	app, mock := newMockApp(t, "mysql")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT namespace, name, UNIX_TIMESTAMP(applied_at) FROM hypercube_migrations ORDER BY applied_at DESC, name DESC")).
+		WillReturnRows(sqlmock.NewRows([]string{"namespace", "name", "seconds"}).
+			AddRow([]byte("owner"), []byte("001_A.sql"), []byte("1767225600")).
+			AddRow([]byte("owner"), []byte("001_a.sql"), int64(1767225500)))
+	got, err := app.AppliedMigrations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, "001_A.sql", got[0].Name)
+	require.Equal(t, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), *got[0].AppliedAt)
+	require.Equal(t, "001_a.sql", got[1].Name)
+	require.Equal(t, time.Unix(1767225500, 0).UTC(), *got[1].AppliedAt)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -1202,8 +1247,12 @@ func TestMigrationHistoryFailureRollsBack(t *testing.T) {
 		t.Run(map[bool]string{true: "up", false: "down"}[up], func(t *testing.T) {
 			app, mock := newMockApp(t, "postgres")
 			require.NoError(t, app.RegisterMigration(&migration.Migration{MigrationName: "001", Up: []string{"CREATE TABLE users"}, Down: []string{"DROP TABLE users"}}))
-			mock.ExpectExec("CREATE TABLE IF NOT EXISTS").WillReturnResult(sqlmock.NewResult(0, 0))
-			mock.ExpectQuery("SELECT EXISTS").WithArgs("owner", "001").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(!up))
+			expectPostgresMigrationTable(mock)
+			if up {
+				mock.ExpectQuery("SELECT EXISTS").WithArgs("owner", "001").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			} else {
+				mock.ExpectQuery("SELECT namespace, name, applied_at").WithArgs("owner").WillReturnRows(migrationHistoryRows([2]string{"owner", "001"}))
+			}
 			mock.ExpectBegin()
 			query, history := "CREATE TABLE users", "INSERT INTO hypercube_migrations"
 			if !up {
@@ -1231,4 +1280,102 @@ func TestMigrationsHonorCanceledContext(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, app.RunMigrationsUpTo(ctx, "owner", "001"), context.Canceled)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMigrateAllDownPreflightsRemovedPlugin(t *testing.T) {
+	app, mock := newMockApp(t, "")
+	require.NoError(t, app.RegisterMigration(&migration.Migration{MigrationName: "001", Down: []string{"DROP TABLE users"}}))
+	require.NoError(t, app.Setup(t.Context()))
+	mock.ExpectExec("CREATE TABLE IF NOT EXISTS").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT namespace, name, applied_at").WithoutArgs().
+		WillReturnRows(migrationHistoryRows([2]string{hostAppNamespace, "001"}, [2]string{"removed_plugin", "001"}))
+	require.ErrorContains(t, app.MigrateAllDown(t.Context()), `not registered in namespace "removed_plugin"`)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAppliedMigrationsPropagatesReadFailure(t *testing.T) {
+	app, mock := newMockApp(t, "mysql")
+	mock.ExpectQuery("SELECT namespace, name, UNIX_TIMESTAMP").WillReturnError(assert.AnError)
+	_, err := app.AppliedMigrations(t.Context())
+	require.ErrorIs(t, err, assert.AnError)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMigrationExecutionUsesRegistrationSnapshot(t *testing.T) {
+	for _, operation := range []string{"up", "down", "steps"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			started := make(chan struct{})
+			registered := make(chan struct{})
+			// Register a migration after execution reaches its first database call.
+			matcher := sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+				if strings.Contains(actual, "CREATE TABLE IF NOT EXISTS") {
+					close(started)
+					select {
+					case <-registered:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return sqlmock.QueryMatcherRegexp.Match(expected, actual)
+			})
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			app := &App{database: db, dialect: database.SQLite}
+			mock.ExpectExec("CREATE TABLE IF NOT EXISTS").WillReturnResult(sqlmock.NewResult(0, 0))
+			if operation == "steps" {
+				mock.ExpectQuery("SELECT namespace, name, applied_at").WithArgs(hostAppNamespace).
+					WillReturnRows(migrationHistoryRows([2]string{hostAppNamespace, "late"}))
+			}
+			var registrationErr error
+			go func() {
+				defer close(registered)
+				select {
+				case <-started:
+					registrationErr = app.RegisterMigration(&migration.Migration{MigrationName: "late"})
+				case <-ctx.Done():
+					registrationErr = ctx.Err()
+				}
+			}()
+			switch operation {
+			case "up":
+				err = app.RunMigrationsUpTo(ctx, hostAppNamespace, "late")
+			case "down":
+				err = app.RunMigrationsDownTo(ctx, hostAppNamespace, "late")
+			case "steps":
+				err = app.RollbackSteps(ctx, hostAppNamespace, 1)
+			}
+			cancel()
+			<-registered
+			require.NoError(t, registrationErr)
+			if operation == "steps" {
+				require.ErrorContains(t, err, "not registered")
+			} else {
+				require.ErrorContains(t, err, "not found")
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestAppliedMigrationsChecksWhichMySQLTableIsMissing(t *testing.T) {
+	for _, absent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("history_absent_%t", absent), func(t *testing.T) {
+			app, mock := newMockApp(t, "mysql")
+			cause := errors.New("Error 1146 (42S02): missing table")
+			mock.ExpectQuery("SELECT namespace, name, UNIX_TIMESTAMP").WillReturnError(cause)
+			mock.ExpectQuery("FROM information_schema.tables").WithoutArgs().
+				WillReturnRows(sqlmock.NewRows([]string{"absent"}).AddRow(absent))
+			got, err := app.AppliedMigrations(t.Context())
+			if absent {
+				require.NoError(t, err)
+				require.Empty(t, got)
+			} else {
+				require.ErrorIs(t, err, cause)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }

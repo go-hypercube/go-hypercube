@@ -93,7 +93,17 @@ Migration SQL and its bookkeeping update share a transaction. Atomic schema
 changes require a database with transactional DDL; MySQL DDL can implicitly commit.
 Run one migration process at a time. Step rollback follows application time, with
 migration name descending as the tie-breaker, and rejects missing migration
-registrations before reverting any selected migration.
+registrations before reverting any selected migration. A full teardown checks
+the entire applied history first, including namespaces from removed plugins.
+A named rollback target must already be applied. Listing history on a fresh
+database returns an empty list.
+`MigrationState` is read-only and reports registered migrations as pending when
+the history table does not exist.
+
+MySQL compares migration namespaces and names byte for byte and accepts up to
+764 bytes for each. PostgreSQL uses `TEXT` for both keys. Migration parsing
+requires an explicit database dialect through `migration.ParseRawMigration`
+or `migration.ExtractFromEmbedFs`.
 
 Configuration snapshots dotenv values with process environment variables taking
 precedence, including explicitly empty variables. `config.NewEnvConfig("")` loads
@@ -103,14 +113,30 @@ values. `ReadInt` and `ReadFloat` now return `(value, error)` with
 invalid value as zero. `StringOr`, `IntOr`, and `FloatOr` apply defaults only to
 missing keys. `config.Require` checks that required settings are present and
 nonempty.
+Dotenv supports `export`, `=` or `:` assignments, comments, and quoted multiline
+values. Single quotes preserve literals; unquoted and double-quoted values expand
+`$NAME` and `${NAME}` against process variables and earlier assignments.
+Expanded values are copied literally, and syntax errors omit configuration values.
 
 Database dialect selection is explicit and independent of environment key names.
 Set `app.Options.DatabaseDialect` to `database.Postgres`, `database.MySQL`, or
 `database.SQLite` from `github.com/go-hypercube/go-hypercube/database`. Missing and
 unsupported dialects are rejected during construction. The database store exposes
-separate apply/revert operations. Forced seeder completion records are replaced
-inside a transaction, preserving the old record if replacement fails; arbitrary
-external effects performed by seeders still need application-level idempotency.
+separate apply/revert operations.
+
+Seeder runs take a database claim on the exact namespace and name. Overlapping
+calls for the same key return `app.ErrSeederRunning`, including forced calls.
+A failed forced run preserves the previous success. Use `force=true` to retry it.
+Make callbacks idempotent because their effects and the completion record commit
+separately. If a runner crashes or a successful callback’s history write fails,
+its claim stays in `hypercube_seeder_claims`.
+Before clearing it, confirm the runner has stopped and reconcile its effects and
+history. Delete only the row matching the observed namespace, name, and token.
+
+`SeederState` works on read-only connections and reports every registered seeder
+as pending before the first run. The first writer creates the history and claim
+tables. MySQL accepts up to 764 bytes per key component. PostgreSQL stores
+completion times as `TIMESTAMPTZ`.
 
 The test suite includes scheduler event tests, real memory-queue worker tests,
 and SQLite transaction tests. SQLite tests use `github.com/mattn/go-sqlite3` and

@@ -143,7 +143,7 @@ func TestWorkerNamespaceRetryAndDeadLetter(t *testing.T) {
 			return errors.New(namespace + " failed")
 		}}
 		require.NoError(t, app.registerJobForNamespace(namespace, j))
-		require.NoError(t, app.dispatch(ctx, namespace, "shared", nil, DispatchConfig{}))
+		require.NoError(t, app.dispatch(ctx, namespace, "shared", nil, job.DispatchConfig{}))
 	}
 	require.NoError(t, q.Push(ctx, &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, QueueName: "default", Namespace: "unknown", JobName: "shared"}))
 	require.NoError(t, app.Worker(ctx, WorkerOptions{QueueName: "default", Concurrency: 1}))
@@ -255,7 +255,7 @@ func TestWorkerRecoversPanicAndContinues(t *testing.T) {
 		cancel()
 		return nil
 	}}))
-	require.NoError(t, a.Dispatch(ctx, "panic-once", nil, DispatchConfig{}))
+	require.NoError(t, a.Dispatch(ctx, "panic-once", nil, job.DispatchConfig{}))
 	require.NoError(t, a.Worker(ctx, WorkerOptions{QueueName: "default"}))
 	require.Equal(t, 2, attempts)
 	stats, err := q.Stats(t.Context(), "default")
@@ -294,7 +294,7 @@ func TestMemoryQueueNoConcurrentRedelivery(t *testing.T) {
 		require.ErrorIs(t, err, queue.ErrEmpty)
 		return nil
 	}}))
-	require.NoError(t, a.Dispatch(t.Context(), "inspect", nil, DispatchConfig{}))
+	require.NoError(t, a.Dispatch(t.Context(), "inspect", nil, job.DispatchConfig{}))
 	deliveries, err := q.Pop(t.Context(), "default", 1)
 	require.NoError(t, err)
 	require.Equal(t, DefaultVisibilityTimeout, deliveries[0].VisibilityTimeout)

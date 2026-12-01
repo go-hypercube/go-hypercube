@@ -79,7 +79,7 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 		return context.WithTimeout(context.WithoutCancel(ctx), budget.settlement)
 	}
 
-	j, ok := app.jobs.Get(msg.Namespace, msg.JobName)
+	j, ok := app.lookupJob(msg.Namespace, msg.JobName)
 	if !ok {
 		cause := fmt.Errorf("job %q not registered in namespace %q", msg.JobName, msg.Namespace)
 		app.logger.Error(

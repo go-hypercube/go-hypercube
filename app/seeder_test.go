@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,9 +67,30 @@ func TestEnsureSeedersTable(t *testing.T) {
 	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeder_claims`).WillReturnResult(sqlmock.NewResult(0, 0))
+
 	err := app.ensureSeedersTable(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestEnsureSeedersTableDialects(t *testing.T) {
+	t.Run("postgres uses text keys and timestamps with time zone", func(t *testing.T) {
+		app, mock := newMockApp(t, "postgres")
+		mock.ExpectExec(`DO \$setup\$ BEGIN PERFORM pg_advisory_xact_lock\(hashtext\('hypercube_seeders.schema'\)\); CREATE TABLE IF NOT EXISTS hypercube_seeders \( namespace TEXT NOT NULL, name TEXT NOT NULL, run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY \(namespace, name\)\); CREATE TABLE IF NOT EXISTS hypercube_seeder_claims \( namespace TEXT NOT NULL, name TEXT NOT NULL, token VARCHAR\(36\) NOT NULL, PRIMARY KEY \(namespace, name\)\); END \$setup\$`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		require.NoError(t, app.ensureSeedersTable(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+	t.Run("mysql uses binary keys", func(t *testing.T) {
+		app, mock := newMockApp(t, "mysql")
+		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders \( namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeder_claims \( namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		require.NoError(t, app.ensureSeedersTable(t.Context()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestEnsureSeedersTable_Error(t *testing.T) {
@@ -200,18 +223,32 @@ func TestDeleteSeederRunRecord(t *testing.T) {
 
 // ---- RunSeeder ----
 
+func expectSQLiteSeederClaim(mock sqlmock.Sqlmock, namespace, name string) {
+	mock.ExpectExec("CREATE TABLE IF NOT EXISTS hypercube_seeders").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("CREATE TABLE IF NOT EXISTS hypercube_seeder_claims").WillReturnResult(sqlmock.NewResult(0, 0))
+	expectSeederClaim(mock, namespace, name)
+}
+
+func expectSeederClaim(mock sqlmock.Sqlmock, namespace, name string) {
+	mock.ExpectExec("INSERT INTO hypercube_seeder_claims").WithArgs(namespace, name, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
+func expectSeederRelease(mock sqlmock.Sqlmock, namespace, name string) {
+	mock.ExpectExec("DELETE FROM hypercube_seeder_claims").WithArgs(namespace, name, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
 func TestRunSeeder(t *testing.T) {
 	t.Run("not yet run: runs and records", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
 		s := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("auth", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		expectSeederRelease(mock, "auth", "0001")
 
 		err := app.RunSeeder(t.Context(), "auth", "0001", false)
 		require.NoError(t, err)
@@ -224,10 +261,10 @@ func TestRunSeeder(t *testing.T) {
 		s := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		expectSeederRelease(mock, "auth", "0001")
 		// no INSERT/DELETE expected
 
 		err := app.RunSeeder(t.Context(), "auth", "0001", false)
@@ -241,8 +278,7 @@ func TestRunSeeder(t *testing.T) {
 		s := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		// no SELECT EXISTS: force skips the hasSeederRunRecord check entirely
 		mock.ExpectBegin()
 
@@ -252,6 +288,7 @@ func TestRunSeeder(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(1, 1))
 
 		mock.ExpectCommit()
+		expectSeederRelease(mock, "auth", "0001")
 
 		err := app.RunSeeder(t.Context(), "auth", "0001", true)
 		require.NoError(t, err)
@@ -261,9 +298,6 @@ func TestRunSeeder(t *testing.T) {
 
 	t.Run("seeder not found in namespace", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
-
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
 
 		err := app.RunSeeder(t.Context(), "auth", "does-not-exist", false)
 		require.Error(t, err)
@@ -276,10 +310,10 @@ func TestRunSeeder(t *testing.T) {
 		s := &trackingFakeSeeder{name: "0001", failErr: assert.AnError}
 		require.NoError(t, app.registerSeederForNamespace("auth", s))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		expectSeederRelease(mock, "auth", "0001")
 		// no INSERT expected: Run failed
 
 		err := app.RunSeeder(t.Context(), "auth", "0001", false)
@@ -292,6 +326,7 @@ func TestRunSeeder(t *testing.T) {
 
 	t.Run("ensureSeedersTable failure short-circuits", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
+		require.NoError(t, app.registerSeederForNamespace("auth", &trackingFakeSeeder{name: "0001"}))
 		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
 			WillReturnError(assert.AnError)
 
@@ -306,9 +341,9 @@ func TestRunSeeder(t *testing.T) {
 		s := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WillReturnError(assert.AnError)
+		expectSeederRelease(mock, "auth", "0001")
 
 		err := app.RunSeeder(t.Context(), "auth", "0001", false)
 		require.Error(t, err)
@@ -327,19 +362,19 @@ func TestRunSeedersForNamespace(t *testing.T) {
 		s2 := &trackingFakeSeeder{name: "0002"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s2, s1)) // registered out of order
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("auth", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		expectSeederRelease(mock, "auth", "0001")
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0002")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0002").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("auth", "0002").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		expectSeederRelease(mock, "auth", "0002")
 
 		err := app.RunSeedersForNamespace(t.Context(), "auth", false)
 		require.NoError(t, err)
@@ -354,10 +389,10 @@ func TestRunSeedersForNamespace(t *testing.T) {
 		s2 := &trackingFakeSeeder{name: "0002"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s1, s2))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		expectSeederRelease(mock, "auth", "0001")
 		// insert never happens: Run failed
 
 		err := app.RunSeedersForNamespace(t.Context(), "auth", false)
@@ -379,8 +414,7 @@ func TestRunSeedersForNamespace(t *testing.T) {
 		s1 := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s1))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		// no SELECT EXISTS under force
 		mock.ExpectBegin()
 
@@ -390,6 +424,7 @@ func TestRunSeedersForNamespace(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(1, 1))
 
 		mock.ExpectCommit()
+		expectSeederRelease(mock, "auth", "0001")
 
 		err := app.RunSeedersForNamespace(t.Context(), "auth", true)
 		require.NoError(t, err)
@@ -424,28 +459,28 @@ func TestSeedAll(t *testing.T) {
 		require.NoError(t, app.registerSeederForNamespace(hostAppNamespace, sdev))
 
 		// pluginB first
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "pluginB", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("pluginB", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("pluginB", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		expectSeederRelease(mock, "pluginB", "0001")
 
 		// pluginA second
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "pluginA", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("pluginA", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("pluginA", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		expectSeederRelease(mock, "pluginA", "0001")
 
 		// frameworkDevNamespace last
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, hostAppNamespace, "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs(hostAppNamespace, "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs(hostAppNamespace, "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		expectSeederRelease(mock, hostAppNamespace, "0001")
 
 		err := app.SeedAll(t.Context(), false)
 		require.NoError(t, err)
@@ -465,10 +500,10 @@ func TestSeedAll(t *testing.T) {
 		require.NoError(t, app.registerSeederForNamespace("pluginA", sa))
 		require.NoError(t, app.registerSeederForNamespace(hostAppNamespace, sdev))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "pluginA", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("pluginA", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		expectSeederRelease(mock, "pluginA", "0001")
 		// insert never happens: Run failed
 
 		err := app.SeedAll(t.Context(), false)
@@ -486,8 +521,7 @@ func TestSeedAll(t *testing.T) {
 		sa := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("pluginA", sa))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "pluginA", "0001")
 		// no SELECT EXISTS: forced
 		mock.ExpectBegin()
 
@@ -497,6 +531,7 @@ func TestSeedAll(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(1, 1))
 
 		mock.ExpectCommit()
+		expectSeederRelease(mock, "pluginA", "0001")
 
 		err := app.SeedAll(t.Context(), true)
 		require.NoError(t, err)
@@ -579,12 +614,12 @@ func TestRegisterSeederForNamespace_OverridesExistingByName(t *testing.T) {
 		require.NoError(t, app.registerSeederForNamespace("auth", original))
 		require.NoError(t, app.registerSeederForNamespace("auth", replacement))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectSQLiteSeederClaim(mock, "auth", "0001")
 		mock.ExpectQuery(`SELECT EXISTS`).WithArgs("auth", "0001").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("auth", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+		expectSeederRelease(mock, "auth", "0001")
 
 		err := app.RunSeedersForNamespace(t.Context(), "auth", false)
 		require.NoError(t, err)
@@ -631,7 +666,7 @@ func TestOrderedSeederNamespaces(t *testing.T) {
 		require.NoError(t, app.registerSeederForNamespace(hostAppNamespace, &trackingFakeSeeder{name: "0001"}))
 		require.NoError(t, app.registerSeederForNamespace("zzz-no-plugin", &trackingFakeSeeder{name: "0001"}))
 
-		got := app.orderedSeederNamespaces()
+		_, got := app.groupedSeeders()
 		assert.Equal(t, []string{"pluginB", "pluginA", hostAppNamespace, "zzz-no-plugin"}, got)
 	})
 
@@ -640,7 +675,7 @@ func TestOrderedSeederNamespaces(t *testing.T) {
 		app.plugins = []plugin.Plugin{&fakePlugin{name: "pluginA"}}
 		require.NoError(t, app.registerSeederForNamespace(hostAppNamespace, &trackingFakeSeeder{name: "0001"}))
 
-		got := app.orderedSeederNamespaces()
+		_, got := app.groupedSeeders()
 		assert.Equal(t, []string{hostAppNamespace}, got)
 	})
 
@@ -649,7 +684,7 @@ func TestOrderedSeederNamespaces(t *testing.T) {
 		require.NoError(t, app.registerSeederForNamespace("billing", &trackingFakeSeeder{name: "0001"}))
 		require.NoError(t, app.registerSeederForNamespace("auth", &trackingFakeSeeder{name: "0001"}))
 
-		got := app.orderedSeederNamespaces()
+		_, got := app.groupedSeeders()
 		assert.Equal(t, []string{"auth", "billing"}, got)
 	})
 
@@ -657,7 +692,7 @@ func TestOrderedSeederNamespaces(t *testing.T) {
 		app := &App{}
 		app.plugins = []plugin.Plugin{&fakePlugin{name: "pluginA"}}
 
-		got := app.orderedSeederNamespaces()
+		_, got := app.groupedSeeders()
 		assert.Empty(t, got)
 	})
 }
@@ -755,7 +790,7 @@ func TestNamespaceSeederState(t *testing.T) {
 				AddRow("0002", t2))
 			// 0003 not run
 
-		state, err := app.namespaceSeederState(t.Context(), "auth")
+		state, err := app.namespaceSeederState(t.Context(), "auth", app.Seeders().GetNamespace("auth"))
 		require.NoError(t, err)
 
 		assert.Equal(t, "auth", state.Namespace)
@@ -777,7 +812,7 @@ func TestNamespaceSeederState(t *testing.T) {
 			WithArgs("auth").
 			WillReturnRows(sqlmock.NewRows([]string{"name", "run_at"}))
 
-		state, err := app.namespaceSeederState(t.Context(), "auth")
+		state, err := app.namespaceSeederState(t.Context(), "auth", app.Seeders().GetNamespace("auth"))
 		require.NoError(t, err)
 		assert.Equal(t, 1, state.Pending)
 		assert.False(t, state.Statuses[0].HasRun)
@@ -801,7 +836,7 @@ func TestNamespaceSeederState(t *testing.T) {
 				AddRow("0001", t1).
 				AddRow("0002", t2))
 
-		state, err := app.namespaceSeederState(t.Context(), "auth")
+		state, err := app.namespaceSeederState(t.Context(), "auth", app.Seeders().GetNamespace("auth"))
 		require.NoError(t, err)
 		assert.Equal(t, 0, state.Pending)
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -814,7 +849,7 @@ func TestNamespaceSeederState(t *testing.T) {
 			WithArgs("empty-namespace").
 			WillReturnRows(sqlmock.NewRows([]string{"name", "run_at"}))
 
-		state, err := app.namespaceSeederState(t.Context(), "empty-namespace")
+		state, err := app.namespaceSeederState(t.Context(), "empty-namespace", app.Seeders().GetNamespace("empty-namespace"))
 		require.NoError(t, err)
 		assert.Equal(t, "empty-namespace", state.Namespace)
 		assert.Equal(t, 0, state.Pending)
@@ -829,7 +864,7 @@ func TestNamespaceSeederState(t *testing.T) {
 		mock.ExpectQuery(`SELECT name, run_at FROM hypercube_seeders`).
 			WillReturnError(assert.AnError)
 
-		_, err := app.namespaceSeederState(t.Context(), "auth")
+		_, err := app.namespaceSeederState(t.Context(), "auth", app.Seeders().GetNamespace("auth"))
 		assert.ErrorIs(t, err, assert.AnError)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -838,23 +873,19 @@ func TestNamespaceSeederState(t *testing.T) {
 // ---- SeederState ----
 
 func TestSeederState(t *testing.T) {
-	t.Run("ensureSeedersTable failure short-circuits", func(t *testing.T) {
-		app, mock := newMockApp(t, "")
-
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnError(assert.AnError)
-
-		_, err := app.SeederState(t.Context())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "ensure seeders table")
+	t.Run("missing history reports registered seeders as pending", func(t *testing.T) {
+		app, mock := newMockApp(t, "sqlite")
+		require.NoError(t, app.RegisterSeeder(&trackingFakeSeeder{name: "0001"}))
+		mock.ExpectQuery("SELECT name, run_at").WillReturnError(errors.New("no such table: hypercube_seeders"))
+		got, err := app.SeederState(t.Context())
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, 1, got[0].Pending)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("no namespaces registered returns empty slice, no error", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
-
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
 
 		got, err := app.SeederState(t.Context())
 		require.NoError(t, err)
@@ -873,9 +904,6 @@ func TestSeederState(t *testing.T) {
 		require.NoError(t, app.registerSeederForNamespace(hostAppNamespace,
 			&trackingFakeSeeder{name: "0001"},
 		))
-
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
 
 		t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -905,8 +933,6 @@ func TestSeederState(t *testing.T) {
 		app, mock := newMockApp(t, "")
 		require.NoError(t, app.registerSeederForNamespace("auth", &trackingFakeSeeder{name: "0001"}))
 
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`SELECT name, run_at FROM hypercube_seeders`).
 			WillReturnError(assert.AnError)
 
@@ -928,9 +954,34 @@ func TestRunSeederContext(t *testing.T) {
 	type key struct{}
 	ctx := context.WithValue(t.Context(), key{}, "value")
 	require.NoError(t, app.RegisterSeeder(contextSeeder{run: func(got context.Context) error { require.Equal(t, ctx, got); return nil }}))
-	mock.ExpectExec("CREATE TABLE IF NOT EXISTS").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DO \$setup\$`).WillReturnResult(sqlmock.NewResult(0, 0))
+	expectSeederClaim(mock, "owner", "context")
 	mock.ExpectQuery("SELECT EXISTS").WithArgs("owner", "context").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec("INSERT INTO hypercube_seeders").WithArgs("owner", "context").WillReturnResult(sqlmock.NewResult(0, 1))
+	expectSeederRelease(mock, "owner", "context")
 	require.NoError(t, app.RunSeeder(ctx, "owner", "context", false))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSeederKeyLimits(t *testing.T) {
+	app, _ := newMockApp(t, "mysql")
+	key := strings.Repeat("🌍", 191)
+	original := &trackingFakeSeeder{name: key}
+	require.NoError(t, app.registerSeederForNamespace(key, original))
+	require.ErrorContains(t, app.registerSeederForNamespace(key, &trackingFakeSeeder{name: key}, &trackingFakeSeeder{name: key + "a"}), "764 bytes")
+	require.ErrorContains(t, app.registerSeederForNamespace(key+"a", original), "764 bytes")
+	entries := app.Seeders()
+	require.Len(t, entries, 1)
+	require.Same(t, original, entries[0].Item)
+}
+
+func TestMySQLSeederRunTimes(t *testing.T) {
+	app, mock := newMockApp(t, "mysql")
+	mock.ExpectQuery(`SELECT name, UNIX_TIMESTAMP\(run_at\) FROM hypercube_seeders WHERE namespace = \?`).
+		WithArgs("auth").WillReturnRows(sqlmock.NewRows([]string{"name", "seconds"}).
+		AddRow("seed", []byte("1700000001")))
+	got, err := app.seederRunTimes(t.Context(), "auth")
+	require.NoError(t, err)
+	require.Equal(t, map[string]time.Time{"seed": time.Unix(1700000001, 0).UTC()}, got)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

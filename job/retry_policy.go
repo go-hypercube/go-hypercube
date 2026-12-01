@@ -15,27 +15,23 @@ func RetryPolicyFor(j Job) RetryPolicy {
 	if rp, ok := j.(RetryPolicy); ok {
 		return rp
 	}
-	return defaultRetryPolicy
-}
-
-var defaultRetryPolicy = DefaultRetryPolicy{
-	cap:         5 * time.Minute,
-	maxAttempts: 5,
+	return DefaultRetryPolicy{}
 }
 
 // DefaultRetryPolicy allows 5 attempts with a doubling backoff capped
-// at 5 minutes: 1s, 2s, 4s, 8s, 16s...
-type DefaultRetryPolicy struct {
-	cap         time.Duration
-	maxAttempts int
-}
+// at 5 minutes: 1s, 2s, 4s, 8s, 16s... Attempts are numbered from 1.
+// Its zero value is ready to use, including when embedded in a job.
+type DefaultRetryPolicy struct{}
 
-func (d DefaultRetryPolicy) MaxAttempts() int { return d.maxAttempts }
+func (DefaultRetryPolicy) MaxAttempts() int { return 5 }
 
-func (d DefaultRetryPolicy) Backoff(attempt int) time.Duration {
-	duration := time.Duration(1<<uint(attempt)) * time.Second
-	if duration > d.cap || duration <= 0 { // guard against overflow on large attempt
-		return d.cap
+func (DefaultRetryPolicy) Backoff(attempt int) time.Duration {
+	if attempt <= 1 {
+		return time.Second
 	}
-	return duration
+	// Clamp before shifting so arbitrarily large attempt numbers cannot overflow.
+	if attempt >= 10 {
+		return 5 * time.Minute
+	}
+	return time.Second << uint(attempt-1)
 }

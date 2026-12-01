@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/go-hypercube/go-hypercube/database"
 )
 
 const migrationsTable = "hypercube_migrations"
@@ -15,14 +17,19 @@ type MigrationEntry struct {
 	AppliedAt time.Time
 }
 
+func (s Store) ValidateMigrationKey(namespace, name string) error {
+	return s.validateHistoryKey("migration", namespace, name)
+}
+
 func (s Store) EnsureMigrationsTable(ctx context.Context) error {
+	keyType := s.historyKeyType()
 	_, err := s.DB.ExecContext(ctx, fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS %s (
-			namespace VARCHAR(191) NOT NULL,
-			name      VARCHAR(191) NOT NULL,
+			namespace %s NOT NULL,
+			name      %s NOT NULL,
 			applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (namespace, name)
-		)`, migrationsTable))
+		)`, migrationsTable, keyType, keyType))
 	return err
 }
 
@@ -41,6 +48,9 @@ func (s Store) IsMigrationApplied(ctx context.Context, namespace, name string) (
 
 // RecordAppliedMigration inserts an applied history record without executing migration SQL.
 func (s Store) RecordAppliedMigration(ctx context.Context, namespace, name string) error {
+	if err := s.ValidateMigrationKey(namespace, name); err != nil {
+		return err
+	}
 	query := fmt.Sprintf(
 		`INSERT INTO %s (namespace, name) VALUES (%s, %s)`,
 		migrationsTable, s.Dialect.Placeholder(1), s.Dialect.Placeholder(2),
@@ -59,18 +69,23 @@ func (s Store) DeleteAppliedMigrationRecord(ctx context.Context, namespace, name
 	return err
 }
 
-func (s Store) AppliedMigrations(ctx context.Context, namespace string) ([]*MigrationEntry, error) {
+// AppliedMigrations lists history for one namespace, or every namespace if nil.
+func (s Store) AppliedMigrations(ctx context.Context, namespace *string) ([]*MigrationEntry, error) {
+	timestamp := "applied_at"
+	if s.Dialect == database.MySQL {
+		// TIMESTAMP has whole-second precision. Fetch the instant directly,
+		// independent of the driver's parseTime and session time zone.
+		timestamp = "UNIX_TIMESTAMP(applied_at)"
+	}
 	query := strings.Builder{}
-	fmt.Fprintf(&query, "SELECT namespace, name, applied_at FROM %s", migrationsTable)
-	if namespace != "" {
+	fmt.Fprintf(&query, "SELECT namespace, name, %s FROM %s", timestamp, migrationsTable)
+	var args []any
+	if namespace != nil {
 		fmt.Fprintf(&query, " WHERE namespace = %s", s.Dialect.Placeholder(1))
+		args = append(args, *namespace)
 	}
 	query.WriteString(" ORDER BY applied_at DESC, name DESC")
 
-	var args []any
-	if namespace != "" {
-		args = append(args, namespace)
-	}
 	rows, err := s.DB.QueryContext(ctx, query.String(), args...)
 	if err != nil {
 		return nil, err
@@ -79,19 +94,32 @@ func (s Store) AppliedMigrations(ctx context.Context, namespace string) ([]*Migr
 
 	var result []*MigrationEntry
 	for rows.Next() {
-		var namespace string
-		var name string
-		var appliedAt time.Time
-		if err := rows.Scan(&namespace, &name, &appliedAt); err != nil {
+		entry := new(MigrationEntry)
+		var seconds int64
+		var timestampDest any = &entry.AppliedAt
+		if s.Dialect == database.MySQL {
+			timestampDest = &seconds
+		}
+		if err := rows.Scan(&entry.Namespace, &entry.Name, timestampDest); err != nil {
 			return nil, err
 		}
-		result = append(result, &MigrationEntry{
-			Namespace: namespace,
-			Name:      name,
-			AppliedAt: appliedAt,
-		})
+		if s.Dialect == database.MySQL {
+			entry.AppliedAt = time.Unix(seconds, 0).UTC()
+		}
+		result = append(result, entry)
 	}
 	return result, rows.Err()
+}
+
+// ListAppliedMigrations also works before the first migration, without requiring
+// CREATE privileges. Rollback callers use AppliedMigrations after ensuring the
+// table and propagate any history read failure.
+func (s Store) ListAppliedMigrations(ctx context.Context, namespace *string) ([]*MigrationEntry, error) {
+	entries, err := s.AppliedMigrations(ctx, namespace)
+	if err == nil {
+		return entries, nil
+	}
+	return nil, s.historyReadError(ctx, migrationsTable, err)
 }
 
 // ApplyMigration executes up SQL and inserts its history record in one transaction.
@@ -107,6 +135,9 @@ func (s Store) RevertMigration(ctx context.Context, namespace, name string, stat
 // runMigration commits SQL and its history update together. Atomic DDL requires
 // a database with transactional DDL; MySQL DDL may implicitly commit.
 func (s Store) runMigration(ctx context.Context, namespace, name string, statements []string, up bool) error {
+	if err := s.ValidateMigrationKey(namespace, name); err != nil {
+		return err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin migration: %w", err)

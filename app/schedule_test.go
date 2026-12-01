@@ -151,10 +151,10 @@ func TestSchedulerShutdownCancelsDispatch(t *testing.T) {
 			require.NoError(t, sc.Shutdown())
 		}
 	}()
-	err = app.ScheduleDispatch("invalid", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"})
+	err = app.ScheduleDispatch("invalid", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"})
 	require.ErrorIs(t, err, gocron.ErrCronJobParse)
 	require.Empty(t, sc.Jobs())
-	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
+	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
 	sc.Start()
 	require.NoError(t, sc.Jobs()[0].RunNow())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -294,7 +294,7 @@ func TestScheduleConfigurationAndNamespaceIsolation(t *testing.T) {
 	require.Len(t, first.bootApp.ScheduledJobs(), 2)
 
 	dispatchID := uuid.New()
-	require.NoError(t, first.bootApp.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{
+	require.NoError(t, first.bootApp.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{
 		ID: dispatchID, Name: "daily-email", Tags: []string{"daily"},
 	}))
 	require.Len(t, first.bootApp.ScheduledJobs(), 3)
@@ -302,7 +302,7 @@ func TestScheduleConfigurationAndNamespaceIsolation(t *testing.T) {
 
 	hostID := uuid.New()
 	require.NoError(t, app.Schedule("0 0 1 1 *", task, scheduler.JobConfig{ID: hostID, Name: "host-cleanup"}))
-	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
+	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}))
 	hostJobs := sc.JobsInNamespace(hostAppNamespace)
 	require.Len(t, hostJobs, 2)
 	for _, scheduled := range hostJobs {
@@ -334,7 +334,7 @@ func TestSchedulingRejectsEmptyOwner(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 	task := func(context.Context) error { return nil }
 	require.ErrorIs(t, app.schedule("0 0 1 1 *", "", task, scheduler.JobConfig{Name: "send-email"}), scheduler.ErrEmptyNamespace)
-	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}), scheduler.ErrEmptyNamespace)
+	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "send-email"}), scheduler.ErrEmptyNamespace)
 	require.Empty(t, sc.Jobs())
 }
 
@@ -346,9 +346,9 @@ func TestSchedulingRequiresName(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 	task := func(context.Context) error { return nil }
 	require.ErrorIs(t, app.Schedule("0 0 1 1 *", task, scheduler.JobConfig{}), scheduler.ErrEmptyName)
-	require.ErrorIs(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
+	require.ErrorIs(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
 	require.ErrorIs(t, app.schedule("0 0 1 1 *", "mail", task, scheduler.JobConfig{}), scheduler.ErrEmptyName)
-	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
+	require.ErrorIs(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{}), scheduler.ErrEmptyName)
 	require.Empty(t, sc.Jobs())
 }
 
@@ -361,9 +361,9 @@ func TestSchedulingOptionalID(t *testing.T) {
 	task := func(context.Context) error { return nil }
 	config := scheduler.JobConfig{Name: "cleanup"}
 	require.NoError(t, app.Schedule("0 0 1 1 *", task, config))
-	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, config))
+	require.NoError(t, app.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, config))
 	require.NoError(t, app.schedule("0 0 1 1 *", "mail", task, config))
-	require.NoError(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, DispatchConfig{}, config))
+	require.NoError(t, app.scheduleDispatch("0 0 1 1 *", "mail", "send-email", nil, job.DispatchConfig{}, config))
 	jobs := sc.Jobs()
 	require.Len(t, jobs, 4)
 	seen := make(map[uuid.UUID]bool)
@@ -384,7 +384,7 @@ func TestScheduledDispatchReportsQueueFailure(t *testing.T) {
 	a.queue = &dispatchQueue{err: cause}
 	require.NoError(t, a.RegisterJob(defaultDispatchJob{}))
 	result := make(chan error, 1)
-	require.NoError(t, a.ScheduleDispatch("0 0 1 1 *", "send-email", nil, DispatchConfig{}, scheduler.JobConfig{Name: "dispatch-failure", Options: []gocron.JobOption{gocron.WithEventListeners(
+	require.NoError(t, a.ScheduleDispatch("0 0 1 1 *", "send-email", nil, job.DispatchConfig{}, scheduler.JobConfig{Name: "dispatch-failure", Options: []gocron.JobOption{gocron.WithEventListeners(
 		gocron.AfterJobRuns(func(uuid.UUID, string) { result <- nil }),
 		gocron.AfterJobRunsWithError(func(_ uuid.UUID, _ string, err error) { result <- err }),
 	)}}))

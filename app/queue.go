@@ -24,6 +24,13 @@ func (app *App) Jobs() namespaced.NamespacedSlice[job.Job] {
 	return snapshotEntries(app.jobs)
 }
 
+// lookupJob reads registrations under their lock; callers execute the job unlocked.
+func (app *App) lookupJob(namespace, name string) (job.Job, bool) {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	return app.jobs.Get(namespace, name)
+}
+
 // RegisterJob registers jobs under the framework's own reserved namespace, as
 // opposed to a plugin's namespace.
 func (app *App) RegisterJob(jobs ...job.Job) error {
@@ -66,21 +73,18 @@ func (app *App) registerJobForNamespace(namespace string, jobs ...job.Job) error
 	return nil
 }
 
-// DispatchConfig configures a single job dispatch.
-type DispatchConfig = job.DispatchConfig
-
 // Dispatch enqueues jobName for processing in the framework namespace.
-func (app *App) Dispatch(ctx context.Context, jobName string, payload []byte, config DispatchConfig) error {
+func (app *App) Dispatch(ctx context.Context, jobName string, payload []byte, config job.DispatchConfig) error {
 	return app.dispatch(ctx, hostAppNamespace, jobName, payload, config)
 }
 
 // dispatch enqueues a registered job in namespace, resolving its visibility
 // timeout from the dispatch configuration, job policy, or framework default.
-func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload []byte, config DispatchConfig) error {
+func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload []byte, config job.DispatchConfig) error {
 	if err := app.executionError(); err != nil {
 		return err
 	}
-	j, ok := app.jobs.Get(namespace, jobName)
+	j, ok := app.lookupJob(namespace, jobName)
 	if !ok {
 		return fmt.Errorf("job %q not found in namespace %q", jobName, namespace)
 	}

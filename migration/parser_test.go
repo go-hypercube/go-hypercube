@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"embed"
 	"strings"
 	"testing"
 
@@ -175,7 +176,7 @@ func TestSplitStatements(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := splitStatements(tt.section, "")
+			got, err := splitStatements(tt.section, database.Postgres)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				return
@@ -373,7 +374,7 @@ func TestSplitUpDown(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			up, down, err := splitUpDown(tt.content, "")
+			up, down, err := splitUpDown(tt.content, database.Postgres)
 
 			if tt.wantErr != "" {
 				require.Error(t, err)
@@ -397,7 +398,7 @@ func TestParseRawMigration(t *testing.T) {
 			"-- +migrate down\n" +
 			"drop table a;\n"
 
-		m, err := ParseRawMigration("000001_create_a.sql", content)
+		m, err := ParseRawMigration("000001_create_a.sql", content, database.Postgres)
 
 		require.NoError(t, err)
 		require.NotNil(t, m)
@@ -424,7 +425,7 @@ func TestParseRawMigration(t *testing.T) {
 			"-- +migrate down\n" +
 			"drop function f();\n"
 
-		m, err := ParseRawMigration("000002_create_function.sql", content)
+		m, err := ParseRawMigration("000002_create_function.sql", content, database.Postgres)
 
 		require.NoError(t, err)
 		require.NotNil(t, m)
@@ -444,7 +445,7 @@ func TestParseRawMigration(t *testing.T) {
 		content := "-- +migrate up\n" +
 			"create table a (id int);\n"
 
-		m, err := ParseRawMigration("000001_bad.sql", content)
+		m, err := ParseRawMigration("000001_bad.sql", content, database.Postgres)
 
 		require.Error(t, err)
 		assert.Nil(t, m)
@@ -455,29 +456,47 @@ func TestParseRawMigration(t *testing.T) {
 }
 
 func TestSQLQuotedSemicolons(t *testing.T) {
-	tests := []string{
-		`INSERT INTO messages(body) VALUES ('hello; world');`,
-		`SELECT 'it''s; valid';`,
-		`SELECT "semi;colon";`,
-		"SELECT `semi;colon`;",
-		`SELECT [semi;colon];`,
-		`SELECT $tag$hello; world$tag$;`,
-		"/* comment; /* nested; */ done; */ SELECT 1;",
-		"SELECT 'hello\n-- +migrate down\nworld;';",
-		"SELECT $$hello\n-- +migrate down\nworld;$$;",
-		"SELECT '" + strings.Repeat("a", 70000) + ";';",
+	tests := []struct {
+		sql     string
+		dialect database.Dialect
+	}{
+		{`INSERT INTO messages(body) VALUES ('hello; world');`, database.Postgres},
+		{`SELECT 'it''s; valid';`, database.Postgres},
+		{`SELECT "semi;colon";`, database.Postgres},
+		{"SELECT `semi;colon`;", database.MySQL},
+		{`SELECT [semi;colon];`, database.SQLite},
+		{`SELECT $tag$hello; world$tag$;`, database.Postgres},
+		{"/* comment; /* nested; */ done; */ SELECT 1;", database.Postgres},
+		{"SELECT 'hello\n-- +migrate down\nworld;';", database.Postgres},
+		{"SELECT $$hello\n-- +migrate down\nworld;$$;", database.Postgres},
+		{"SELECT '" + strings.Repeat("a", 70000) + ";';", database.Postgres},
 	}
-	for _, sql := range tests {
-		t.Run(sql[:min(len(sql), 40)], func(t *testing.T) {
-			m, err := ParseRawMigration("001", "-- +migrate up\n"+sql+"\n-- +migrate down\nSELECT 2;")
+	for _, tt := range tests {
+		t.Run(tt.sql[:min(len(tt.sql), 40)], func(t *testing.T) {
+			m, err := ParseRawMigration("001", "-- +migrate up\n"+tt.sql+"\n-- +migrate down\nSELECT 2;", tt.dialect)
 			require.NoError(t, err)
-			require.Equal(t, []string{sql}, m.Up)
+			require.Equal(t, []string{tt.sql}, m.Up)
 			require.Equal(t, []string{"SELECT 2;"}, m.Down)
 		})
 	}
 }
 
-func TestParseRawMigrationWithDialect(t *testing.T) {
+func TestMigrationParsingRequiresSupportedDialect(t *testing.T) {
+	const content = "-- +migrate up\nSELECT 1;\n-- +migrate down\nSELECT 2;"
+	for _, dialect := range []database.Dialect{"", "unknown"} {
+		t.Run(string(dialect), func(t *testing.T) {
+			m, err := ParseRawMigration("001", content, dialect)
+			require.ErrorIs(t, err, database.ErrUnsupportedDialect)
+			require.Nil(t, m)
+
+			migrations, err := ExtractFromEmbedFs(embed.FS{}, dialect)
+			require.ErrorIs(t, err, database.ErrUnsupportedDialect)
+			require.Nil(t, migrations)
+		})
+	}
+}
+
+func TestParseRawMigrationDialects(t *testing.T) {
 	tests := []struct {
 		name    string
 		dialect database.Dialect
@@ -487,6 +506,20 @@ func TestParseRawMigrationWithDialect(t *testing.T) {
 		{"Postgres bracket in array string", database.Postgres, `SELECT ARRAY[']'];`},
 		{"Postgres backslash at end of regular string", database.Postgres, `SELECT 'C:\';`},
 		{"Postgres escape string", database.Postgres, `SELECT E'it\'s; fine';`},
+		{"Postgres dollar signs in identifier", database.Postgres, "CREATE TABLE audit$log$(id int);"},
+		{"Postgres identifier ending in dollar", database.Postgres, "SELECT é$a$b$$ FROM t;"},
+		{"Postgres non-ASCII tag", database.Postgres, "SELECT $é2$a;b\n-- +migrate down\n$é2$;"},
+		{"Postgres nested comments", database.Postgres, "/* path /* inner */ ; outer */ SELECT 1;"},
+		{"Postgres escape continuation", database.Postgres, "SELECT E'first'\n'it\\'s; fine';"},
+		{"Postgres escape continuation across comments", database.Postgres, "SELECT e'first' -- end\r\n-- comment\n  'second'\n'it\\'s; fine';"},
+		{"Postgres escape ends at operator", database.Postgres, "SELECT E'first'\n || 'C:\\';"},
+		{"MySQL hash comment", database.MySQL, "# don't split; here\nSELECT 1;"},
+		{"MySQL subtraction", database.MySQL, "SELECT 5--2;"},
+		{"MySQL dash comment", database.MySQL, "SELECT 1 --\t'comment;\n;"},
+		{"MySQL dash control character", database.MySQL, "SELECT 1 --\x01'comment;\n;"},
+		{"MySQL dash before newline", database.MySQL, "SELECT 1 --\n;"},
+		{"MySQL flat block comment", database.MySQL, "/* path /data/* */ SELECT 1;"},
+		{"SQLite flat block comment", database.SQLite, "/* path /data/* */ CREATE TABLE t(id INT);"},
 		{"MySQL escaped apostrophe", database.MySQL, `INSERT INTO messages(body) VALUES ('it\'s; fine');`},
 		{"MySQL escaped double quote", database.MySQL, `SELECT "a\"b;c";`},
 		{"MySQL backslash at end of identifier", database.MySQL, "SELECT 1 AS `name\\`;"},
@@ -495,7 +528,7 @@ func TestParseRawMigrationWithDialect(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			content := "-- +migrate up\n" + tt.sql + "\nSELECT 1;\n-- +migrate down\nSELECT 2;"
-			m, err := ParseRawMigrationWithDialect("001", content, tt.dialect)
+			m, err := ParseRawMigration("001", content, tt.dialect)
 			require.NoError(t, err)
 			require.Equal(t, []string{tt.sql, "SELECT 1;"}, m.Up)
 			require.Equal(t, []string{"SELECT 2;"}, m.Down)
@@ -509,10 +542,44 @@ INSERT INTO messages(body) VALUES (E'it\'s; fine');
 -- +migrate down
 DELETE FROM messages;
 `
-	m, err := ParseRawMigration("001", content)
+	m, err := ParseRawMigration("001", content, database.Postgres)
 	require.NoError(t, err)
 	require.Len(t, m.Up, 1)
 	require.Contains(t, m.Up[0], `E'it\'s; fine'`)
-	_, err = ParseRawMigration("001", content+"\n-- +migrate up\nSELECT 3;")
+	_, err = ParseRawMigration("001", content+"\n-- +migrate up\nSELECT 3;", database.Postgres)
 	require.ErrorContains(t, err, "duplicate")
+}
+
+func TestCommentOnlyMigrationSection(t *testing.T) {
+	for _, tt := range []struct {
+		dialect database.Dialect
+		comment string
+	}{
+		{database.MySQL, "# don't split this comment"},
+		{database.MySQL, "--\tcomment;\n/* only a comment */;"},
+		{database.SQLite, "/*!80000 SELECT 1 */;"},
+		{database.Postgres, "/*!80000 SELECT 1 */;"},
+	} {
+		content := "-- +migrate up\n" + tt.comment + "\n-- +migrate down\nSELECT 1;"
+		_, err := ParseRawMigration("001", content, tt.dialect)
+		require.ErrorContains(t, err, `missing "-- +migrate up" section`)
+	}
+}
+
+func TestMySQLExecutableComments(t *testing.T) {
+	const createTable = "/*!80000 CREATE TABLE t(id INT) */;"
+	const dropTable = "/*! DROP TABLE t */;"
+	content := "-- +migrate up\nSELECT 1;\n" + createTable + "\n-- +migrate down\n" + dropTable
+	m, err := ParseRawMigration("001", content, database.MySQL)
+	require.NoError(t, err)
+	require.Equal(t, []string{"SELECT 1;", createTable}, m.Up)
+	require.Equal(t, []string{dropTable}, m.Down)
+}
+
+func TestPreambleProseDoesNotSetQuoteState(t *testing.T) {
+	const content = "Owner's migration\n/*\n-- +migrate StatementEnd\n*/\n-- +migrate down\nSELECT 2;\n-- +migrate up\nSELECT 1;"
+	m, err := ParseRawMigration("001", content, database.Postgres)
+	require.NoError(t, err)
+	require.Equal(t, []string{"SELECT 1;"}, m.Up)
+	require.Equal(t, []string{"SELECT 2;"}, m.Down)
 }

@@ -107,12 +107,12 @@ type defaultDispatchJob struct{ dispatchJob }
 func (defaultDispatchJob) QueueName() string                { return "" }
 func (defaultDispatchJob) VisibilityTimeout() time.Duration { return 0 }
 
-func TestFrameworkDispatchCompatibility(t *testing.T) {
+func TestFrameworkDispatchDefaults(t *testing.T) {
 	app, _ := newMockApp(t, "")
 	q := &dispatchQueue{Queue: app.queue}
 	app.queue = q
 	require.NoError(t, app.RegisterJob(defaultDispatchJob{}))
-	require.NoError(t, app.Dispatch(context.Background(), "send-email", nil, DispatchConfig{}))
+	require.NoError(t, app.Dispatch(context.Background(), "send-email", nil, job.DispatchConfig{}))
 	require.Len(t, q.messages, 1)
 	require.Equal(t, hostAppNamespace, q.messages[0].Namespace)
 	require.Equal(t, "default", q.messages[0].QueueName)

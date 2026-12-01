@@ -2,6 +2,8 @@
 
 A batteries-included Go backend framework.
 
+WE ARE IN DEV stage and there is no current users we do not have to backward compatibility anything
+
 ## Coding Style & Patterns
 
 - Follow existing code patterns and keep changes focused.

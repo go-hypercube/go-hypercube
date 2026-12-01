@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/migration"
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +31,7 @@ func TestSQLiteMigrationTransactions(t *testing.T) {
 	applied, err := s.IsMigrationApplied(ctx, "owner", "001")
 	require.NoError(t, err)
 	require.True(t, applied)
-	entries, err := s.AppliedMigrations(ctx, "")
+	entries, err := s.AppliedMigrations(ctx, nil)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	// The duplicate history INSERT must roll back the preceding DDL.
@@ -49,6 +50,23 @@ func TestSQLiteMigrationTransactions(t *testing.T) {
 	applied, err = s.IsMigrationApplied(ctx, "owner", "001")
 	require.NoError(t, err)
 	require.False(t, applied)
+}
+
+func TestSQLiteMigrationWithBlockComment(t *testing.T) {
+	s := sqliteStore(t)
+	ctx := t.Context()
+	m, err := migration.ParseRawMigration("001", `-- +migrate up
+/* path /data/* */ CREATE TABLE t(id INT);
+INSERT INTO t VALUES (1);
+-- +migrate down
+DROP TABLE t;`, s.Dialect)
+	require.NoError(t, err)
+	require.NoError(t, s.EnsureMigrationsTable(ctx))
+	require.NoError(t, s.ApplyMigration(ctx, "owner", m.Name(), m.Up))
+	var id int
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT id FROM t").Scan(&id))
+	require.Equal(t, 1, id)
+	require.NoError(t, s.RevertMigration(ctx, "owner", m.Name(), m.Down))
 }
 
 func TestSQLiteSeederReplacementPreservesPreviousSuccess(t *testing.T) {

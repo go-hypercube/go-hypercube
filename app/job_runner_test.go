@@ -32,7 +32,7 @@ func TestWorkerDeadLettersPermanentFailureOnFirstAttempt(t *testing.T) {
 	require.NoError(t, a.RegisterJob(plainJob{name: "run", handle: func(context.Context) error {
 		return fmt.Errorf("decode job: %w", job.Permanent(errors.New("invalid payload")))
 	}}))
-	require.NoError(t, a.Dispatch(ctx, "run", nil, DispatchConfig{}))
+	require.NoError(t, a.Dispatch(ctx, "run", nil, job.DispatchConfig{}))
 	require.NoError(t, a.Worker(ctx, WorkerOptions{QueueName: "default"}))
 
 	require.Empty(t, q.retried)

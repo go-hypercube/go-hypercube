@@ -1,6 +1,7 @@
 package app
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/go-hypercube/go-hypercube/cmd"
@@ -10,6 +11,42 @@ import (
 	"github.com/go-hypercube/go-hypercube/seeder"
 	"github.com/stretchr/testify/require"
 )
+
+func TestConcurrentRegistrationAndExecution(t *testing.T) {
+	a, _ := newMockApp(t, "")
+	require.NoError(t, a.RegisterJob(defaultDispatchJob{}))
+	require.NoError(t, a.RegisterCommand(&fakeCommand{name: "run"}))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		for range 1000 {
+			if err := a.RegisterJob(defaultDispatchJob{}); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := a.RegisterCommand(&fakeCommand{name: "run"}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	wg.Go(func() {
+		<-start
+		for range 1000 {
+			if err := a.Dispatch(t.Context(), "send-email", nil, job.DispatchConfig{}); err != nil {
+				t.Error(err)
+				return
+			}
+			if _, err := a.RunCommand(t.Context(), hostAppNamespace, "run"); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	close(start)
+	wg.Wait()
+}
 
 func TestRegistrationValidationIsAtomic(t *testing.T) {
 	a, _ := newMockApp(t, "postgres")

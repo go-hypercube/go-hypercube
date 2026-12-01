@@ -70,7 +70,9 @@ func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (any,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	app.stateMu.Lock()
 	command, ok := app.cmds.Get(namespace, cmdName)
+	app.stateMu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("command %q not found in namespace %q", cmdName, namespace)
 	}

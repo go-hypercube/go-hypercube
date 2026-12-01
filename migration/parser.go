@@ -75,21 +75,11 @@ import (
 //
 // Returns an error when the migration does not contain a valid "up" or "down"
 // section, or when the migration content cannot be parsed.
-// Use ParseRawMigrationWithDialect for database-specific quoting rules.
-func ParseRawMigration(migrationName, content string) (*Migration, error) {
-	return parseRawMigration(migrationName, content, "")
-}
-
-// ParseRawMigrationWithDialect parses a migration using the dialect's default
-// quoting rules, including MySQL backslash escapes and SQLite bracket quotes.
-func ParseRawMigrationWithDialect(migrationName, content string, dialect database.Dialect) (*Migration, error) {
+// The dialect is required and selects the database's default quoting rules.
+func ParseRawMigration(migrationName, content string, dialect database.Dialect) (*Migration, error) {
 	if err := dialect.Validate(); err != nil {
 		return nil, fmt.Errorf("parse migration %q: %w", migrationName, err)
 	}
-	return parseRawMigration(migrationName, content, dialect)
-}
-
-func parseRawMigration(migrationName, content string, dialect database.Dialect) (*Migration, error) {
 	up, down, err := splitUpDown(content, dialect)
 	if err != nil {
 		return nil, fmt.Errorf("parse migration: %w in %q", err, migrationName)
@@ -129,7 +119,7 @@ func splitUpDown(content string, dialect database.Dialect) (up, down []string, e
 		buf.Reset()
 		return nil
 	}
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitAfterSeq(content, "\n") {
 		trimmed := strings.ToLower(strings.TrimSpace(line))
 		if state.plain() {
 			if !inBlock && (trimmed == markerUp || trimmed == markerDown) {
@@ -142,28 +132,39 @@ func splitUpDown(content string, dialect database.Dialect) (up, down []string, e
 				}
 				seen[next] = true
 				section = next
+				state = sqlState{dialect: dialect}
 				continue
 			}
+		}
+		if section != "" && state.plain() {
 			switch trimmed {
 			case "-- +migrate statementbegin":
 				if inBlock {
 					return nil, nil, fmt.Errorf("nested StatementBegin")
 				}
 				inBlock = true
+				state = sqlState{dialect: dialect}
 			case "-- +migrate statementend":
 				if !inBlock {
 					return nil, nil, fmt.Errorf("StatementEnd without StatementBegin")
 				}
 				inBlock = false
+				state = sqlState{dialect: dialect}
 			}
 		}
-		buf.WriteString(line)
-		buf.WriteByte('\n')
+		if section != "" {
+			buf.WriteString(line)
+		}
 		for i := 0; i < len(line); {
-			n, _ := state.advance(line, i)
+			// Preamble prose is not SQL, but comments must still hide markers.
+			// Reuse the SQL scanner for comments without interpreting prose quotes.
+			rest := line[i:]
+			n := 1
+			if section != "" || state.blockDepth > 0 || strings.HasPrefix(rest, "/*") || state.startsLineComment(rest) {
+				n, _ = state.advance(rest)
+			}
 			i += n
 		}
-		state.lineComment = false
 	}
 	if inBlock {
 		return nil, nil, fmt.Errorf("unterminated StatementBegin")
@@ -197,7 +198,7 @@ func splitStatements(section string, dialect database.Dialect) ([]string, error)
 		buf.Reset()
 		hasSQL = false
 	}
-	for _, line := range strings.Split(section, "\n") {
+	for line := range strings.SplitAfterSeq(section, "\n") {
 		trimmed := strings.ToLower(strings.TrimSpace(line))
 		if state.plain() {
 			switch trimmed {
@@ -207,29 +208,29 @@ func splitStatements(section string, dialect database.Dialect) ([]string, error)
 				}
 				flush()
 				inBlock = true
+				state = sqlState{dialect: dialect}
 				continue
 			case "-- +migrate statementend":
 				if !inBlock {
 					return nil, fmt.Errorf("StatementEnd without StatementBegin")
 				}
 				inBlock = false
+				state = sqlState{dialect: dialect}
 				flush()
 				continue
 			}
 		}
 		for i := 0; i < len(line); {
-			if state.plain() && !strings.HasPrefix(line[i:], "--") && !strings.HasPrefix(line[i:], "/*") && strings.TrimSpace(line[i:i+1]) != "" && line[i] != ';' {
+			n, token := state.advance(line[i:])
+			if token == sqlContent {
 				hasSQL = true
 			}
-			n, delimiter := state.advance(line, i)
 			buf.WriteString(line[i : i+n])
 			i += n
-			if delimiter && !inBlock {
+			if token == sqlDelimiter && !inBlock {
 				flush()
 			}
 		}
-		state.lineComment = false
-		buf.WriteByte('\n')
 	}
 	if inBlock {
 		return nil, fmt.Errorf("unterminated StatementBegin")

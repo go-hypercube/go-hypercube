@@ -13,13 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type recyclingAckQueue struct {
+	queue.Queue
+	acked int
+}
+
+func (q *recyclingAckQueue) Ack(_ context.Context, msgs ...*queue.Message) error {
+	for _, msg := range msgs {
+		*msg = queue.Message{}
+		q.acked++
+	}
+	return nil
+}
+
 func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 	app, _ := newMockApp(t, "")
 	sc, err := scheduler.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 	app.scheduler = sc
-	settlements := &workerQueue{}
+	// A successful settlement transfers ownership to the driver. Retained scopes
+	// and callbacks must work even when the driver immediately recycles the delivery.
+	settlements := &recyclingAckQueue{}
 	q := &scheduledQueue{Queue: settlements, deliveries: make(chan scheduledDelivery, 1)}
 	app.queue = q
 	namespaces := []string{hostAppNamespace, "first", "second"}
@@ -53,7 +68,7 @@ func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 	for _, namespace := range namespaces {
 		app.processMessage(t.Context(), &queue.Message{VisibilityTimeout: DefaultVisibilityTimeout, Namespace: namespace, JobName: "shared", Attempt: 1})
 	}
-	require.Len(t, settlements.acked, 3, "all handlers must successfully create their schedules")
+	require.Equal(t, 3, settlements.acked, "all handlers must successfully create their schedules")
 	require.Len(t, sc.Jobs(), 6)
 	require.Empty(t, sc.JobsInNamespace("foreign"))
 	sc.Start()
@@ -61,6 +76,8 @@ func TestJobSchedulingNamespaceIsolation(t *testing.T) {
 	defer cancel()
 	for _, namespace := range namespaces {
 		handler := handlers[namespace]
+		require.NoError(t, handler.Dispatch(ctx, "shared", nil, job.DispatchConfig{}))
+		require.Equal(t, namespace, (<-q.deliveries).msg.Namespace)
 		schedules := handler.ScheduledJobs()
 		require.Len(t, schedules, 2)
 		for _, other := range namespaces {

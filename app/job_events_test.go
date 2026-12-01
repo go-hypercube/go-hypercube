@@ -156,7 +156,7 @@ func TestWorkerObserverDropsEventsWithoutDelayingSettlementAndDrains(t *testing.
 		const eventsPerJob = 4
 		const jobs = jobEventBufferSize/eventsPerJob + 1
 		for range jobs {
-			require.NoError(t, a.Dispatch(ctx, "run", nil, DispatchConfig{}))
+			require.NoError(t, a.Dispatch(ctx, "run", nil, job.DispatchConfig{}))
 		}
 		var events []JobEvent
 		done := make(chan error, 1)
@@ -196,7 +196,7 @@ func TestWorkerObserverContinuesAfterCallbackPanic(t *testing.T) {
 	var logs bytes.Buffer
 	a.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	require.NoError(t, a.RegisterJob(plainJob{name: "run", handle: func(context.Context) error { return nil }}))
-	require.NoError(t, a.Dispatch(ctx, "run", nil, DispatchConfig{}))
+	require.NoError(t, a.Dispatch(ctx, "run", nil, job.DispatchConfig{}))
 	var kinds []JobEventKind
 	require.NoError(t, a.Worker(ctx, WorkerOptions{QueueName: "default", OnJobEvent: func(event JobEvent) {
 		if event.Kind == JobEventPopped {
