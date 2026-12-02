@@ -18,6 +18,7 @@ WE ARE IN DEV stage and there is no current users we do not have to backward com
   behavior; inspect them with `errors.As`.
 - Wrap external errors with useful context using `fmt.Errorf("context: %w", err)`
   when preserving the underlying error helps callers.
+- Document every function, struct (with its fields), interface (with its functions), global vars.
 
 ## Testing
 

@@ -1,0 +1,17 @@
+{{define "header"}}<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hypercube contact form</title></head><body><main>{{end}}
+{{define "footer"}}</main></body></html>{{end}}
+{{define "contact"}}
+{{template "header" .}}
+<h1>Contact</h1>
+{{with flash "notice"}}<p role="status">{{.}}</p>{{end}}
+<form method="post" action="{{route "contact.store"}}">
+{{csrfField}}
+<p><label>Name <input name="name" value="{{old "name"}}"></label></p>
+{{range fieldErrors "name"}}<p role="alert">Name: {{.}}</p>{{end}}
+<p><label>Email <input name="email" value="{{old "email"}}"></label></p>
+{{range fieldErrors "email"}}<p role="alert">Email: {{.}}</p>{{end}}
+<button type="submit">Send</button>
+</form>
+<p><a href="{{route "users.show" "id" "42"}}">Example JSON endpoint</a></p>
+{{template "footer" .}}
+{{end}}

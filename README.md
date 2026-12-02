@@ -142,3 +142,11 @@ The test suite includes scheduler event tests, real memory-queue worker tests,
 and SQLite transaction tests. SQLite tests use `github.com/mattn/go-sqlite3` and
 run when CGO is enabled. PostgreSQL and MySQL are covered by dialect/SQLMock tests;
 those checks do not replace testing against their database engines.
+
+## HTTP and browser applications
+
+The first-party [`web` package](web/README.md) provides fluent routing, named URLs,
+resource controllers, middleware, request validation, sessions, CSRF protection,
+Go templates, and coordinated startup/shutdown. The core remains independent of
+HTTP. Run `go run ./examples/web` for a local form and JSON API example, or use the
+package's bootstrap contract in generated projects.
