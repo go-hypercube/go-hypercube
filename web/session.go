@@ -169,7 +169,10 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 		flashed, _ := s.sessions.Pop(ctx, "_hypercube_flash").(map[string]any)
 		session := &Session{manager: s.sessions, ctx: ctx, flash: flashed}
 		r = r.WithContext(context.WithValue(r.Context(), sessionContextKey{}, session))
-		sw := &sessionWriter{ResponseWriter: w, server: s, request: func() *http.Request { return r }, session: session}
+		sw := &sessionWriter{
+			ResponseWriter: w, server: s, request: func() *http.Request { return r }, session: session,
+			contentEncoding: append([]string(nil), w.Header().Values("Content-Encoding")...),
+		}
 		next.ServeHTTP(sw, r)
 		_ = sw.commit()
 	})
@@ -185,6 +188,8 @@ type sessionWriter struct {
 	session   *Session
 	committed bool
 	err       error
+	// contentEncoding retains encodings applied by writers outside the session layer.
+	contentEncoding []string
 }
 
 // Unwrap exposes the underlying writer to http.ResponseController.
@@ -213,8 +218,13 @@ func (w *sessionWriter) commit() error {
 		manager.WriteSessionCookie(ctx, w.ResponseWriter, "", time.Time{})
 	}
 	if w.err != nil {
-		// This error bypasses response-transforming middleware entirely.
-		w.ResponseWriter.Header().Del("Content-Encoding")
+		// Inner transforming writers are bypassed, but outer writers still encode
+		// this error. Restore the encoding from before the inner middleware ran.
+		header := w.Header()
+		header.Del("Content-Encoding")
+		for _, encoding := range w.contentEncoding {
+			header.Add("Content-Encoding", encoding)
+		}
 		w.server.render(w.server.newContext(w.ResponseWriter, r, false), fmt.Errorf("save session: %w", w.err))
 	}
 	return w.err

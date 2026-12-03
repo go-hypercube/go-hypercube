@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	memorycache "github.com/go-hypercube/hypercube-cache-memory"
 	"github.com/stretchr/testify/require"
 )
 
@@ -102,6 +103,66 @@ type gzipResponseWriter struct {
 }
 
 func (w gzipResponseWriter) Write(b []byte) (int, error) { return w.writer.Write(b) }
+
+// TestSessionSaveFailurePreservesWriterEncoding checks encodings outside and inside
+// the session boundary when the original response is replaced by a store error.
+func TestSessionSaveFailurePreservesWriterEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, route bool
+	}{
+		{"before-routing", true, false},
+		{"route", false, true},
+		{"before-routing-and-route", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := errors.New("store offline")
+			s := New(testApp(t, &brokenCache{memorycache.New(), failure}), WithDevelopment(true), WithCSRFKey(bytes.Repeat([]byte("k"), 32)))
+			compress := FromMiddleware(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Encoding", "gzip")
+					writer := gzip.NewWriter(w)
+					defer func() {
+						if err := writer.Close(); err != nil {
+							require.ErrorIs(t, err, failure)
+						}
+					}()
+					next.ServeHTTP(gzipResponseWriter{w, writer}, r)
+				})
+			})
+			if tc.before {
+				s.BeforeRouting(compress)
+			}
+			s.Web(func(r *Router) {
+				route := r.Get("/", func(c *Context) error {
+					session, err := c.Session()
+					require.NoError(t, err)
+					session.Put("x", "y")
+					return c.Text(200, "success must not appear")
+				})
+				if tc.route {
+					route.Middleware(compress)
+				}
+			})
+			w := request(prepare(t, s), "GET", "/", "", "", nil)
+			require.Equal(t, 500, w.Code)
+			body := w.Body.Bytes()
+			if tc.before {
+				require.Equal(t, "gzip", w.Result().Header.Get("Content-Encoding"))
+				reader, err := gzip.NewReader(bytes.NewReader(body))
+				require.NoError(t, err)
+				defer func() { require.NoError(t, reader.Close()) }()
+				body, err = io.ReadAll(reader)
+				require.NoError(t, err)
+			} else {
+				require.Empty(t, w.Result().Header.Get("Content-Encoding"))
+			}
+			require.Contains(t, string(body), "Internal Server Error")
+			require.NotContains(t, string(body), "success must not appear")
+			require.NotContains(t, string(body), "store offline")
+		})
+	}
+}
 
 func TestNativeMiddlewareRendersErrorsBeforeClosingWriter(t *testing.T) {
 	s := testSite(t)

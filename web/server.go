@@ -33,10 +33,12 @@ type Server struct {
 	started     bool
 	// beforeRouting runs outside route matching and browser session middleware.
 	beforeRouting []Middleware
-	sessions      *scs.SessionManager
-	templates     *template.Template
-	validator     *validator.Validate
-	decoder       *schema.Decoder
+	// apiScopes match prefixes separately so overlapping wildcard scopes can coexist.
+	apiScopes []*http.ServeMux
+	sessions  *scs.SessionManager
+	templates *template.Template
+	validator *validator.Validate
+	decoder   *schema.Decoder
 }
 
 // New creates a server backed by application without booting it or listening.
@@ -166,6 +168,17 @@ func (s *Server) prepare(ctx context.Context) (http.Handler, error) {
 			return nil, fmt.Errorf("%w: nil global middleware", ErrInvalidRoute)
 		}
 	}
+	for _, prefix := range s.registry.apiPrefixes {
+		pattern := strings.TrimSuffix(prefix, "/")
+		if !strings.HasSuffix(pattern, "...}") && !strings.HasSuffix(pattern, "/{$}") {
+			pattern += "/"
+		}
+		scope := http.NewServeMux()
+		if err = register(scope, pattern, http.NotFoundHandler()); err != nil {
+			return nil, fmt.Errorf("API prefix %q: %w", prefix, err)
+		}
+		s.apiScopes = append(s.apiScopes, scope)
+	}
 	mux := http.NewServeMux()
 	patterns := map[string]*Route{}
 	names := map[string]bool{}
@@ -284,12 +297,11 @@ func invoke(h Handler, c *Context) (err error) {
 	return h(c)
 }
 
-// isAPI reports whether path matches a registered API prefix at a segment boundary.
+// isAPI reports whether r matches a registered API prefix using ServeMux semantics.
 // It selects error response defaults when no registered endpoint handles the request.
-func (s *Server) isAPI(path string) bool {
-	for _, p := range s.registry.apiPrefixes {
-		p = strings.TrimSuffix(p, "/")
-		if path == p || strings.HasPrefix(path, p+"/") {
+func (s *Server) isAPI(r *http.Request) bool {
+	for _, scope := range s.apiScopes {
+		if _, pattern := scope.Handler(r); pattern != "" {
 			return true
 		}
 	}
@@ -302,7 +314,7 @@ func (s *Server) isAPI(path string) bool {
 // a generic 500 message.
 func (s *Server) render(c *Context, err error) {
 	if c.beforeRouting {
-		c.api = s.isAPI(c.Request.URL.Path)
+		c.api = s.isAPI(c.Request)
 	}
 	c.Logger().Error("HTTP request error", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
 	if c.writer.status.Load() != 0 {

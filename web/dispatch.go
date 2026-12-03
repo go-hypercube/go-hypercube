@@ -47,7 +47,7 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 		if s.config.Development {
 			r = csrf.PlaintextHTTPRequest(r)
 		}
-		c := s.newContext(rw, r, s.isAPI(r.URL.Path))
+		c := s.newContext(rw, r, s.isAPI(r))
 		c.beforeRouting = true
 		c.trackUploads()
 		defer func() {
@@ -71,7 +71,7 @@ func (s *Server) routeRequests(mux *http.ServeMux, patterns map[string]*Route) h
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if kind == "application/x-www-form-urlencoded" || kind == "multipart/form-data" {
-			c := s.newContext(w, r, s.isAPI(r.URL.Path))
+			c := s.newContext(w, r, s.isAPI(r))
 			if err := c.parseForm(); err != nil {
 				s.render(c, err)
 				return
@@ -94,7 +94,7 @@ func (s *Server) routeRequests(mux *http.ServeMux, patterns map[string]*Route) h
 			if allow := rec.Header().Get("Allow"); allow != "" {
 				w.Header().Set("Allow", allow)
 			}
-			c := s.newContext(w, r, s.isAPI(r.URL.Path))
+			c := s.newContext(w, r, s.isAPI(r))
 			fallthroughHandler := notFound
 			if rec.Code == http.StatusMethodNotAllowed {
 				fallthroughHandler = notAllowed
