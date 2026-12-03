@@ -88,9 +88,13 @@ func (s *Server) routeRequests(mux *http.ServeMux, patterns map[string]*Route) h
 		}
 		generated, pattern := mux.Handler(r)
 		if pattern == "" {
-			// ServeMux supplies the 404/405 distinction and the Allow header.
+			// ServeMux also generates path-cleaning redirects without a pattern.
 			rec := httptest.NewRecorder()
 			generated.ServeHTTP(rec, r)
+			if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+				generated.ServeHTTP(w, r)
+				return
+			}
 			if allow := rec.Header().Get("Allow"); allow != "" {
 				w.Header().Set("Allow", allow)
 			}

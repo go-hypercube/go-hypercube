@@ -303,7 +303,8 @@ func FromHTTP(h http.Handler) Handler {
 // are rendered before the native writer is finalized and are consumed here.
 // Asynchronous middleware must protect its writer after returning (as
 // http.TimeoutHandler does); callbacks must honor request cancellation.
-// Returning cancels the callback context and prevents new callbacks from starting.
+// Returning prevents new callbacks and cancels callbacks that are still running.
+// Completed browser callbacks retain context through pending session persistence.
 // Already-running callbacks retain request resources and are joined by Run during
 // shutdown. Callers using Handler must arrange that callback drain themselves.
 func FromMiddleware(m func(http.Handler) http.Handler) Middleware {
@@ -315,6 +316,12 @@ func FromMiddleware(m func(http.Handler) http.Handler) Middleware {
 				call.mu.Unlock()
 				return
 			}
+			call.active++
+			defer func() {
+				call.mu.Lock()
+				call.active--
+				call.mu.Unlock()
+			}()
 			if call.lifetime != nil {
 				call.lifetime.retain()
 				defer call.lifetime.release()
@@ -327,19 +334,38 @@ func FromMiddleware(m func(http.Handler) http.Handler) Middleware {
 			c.writer = &responseWriter{ResponseWriter: w}
 			c.writer.status.Store(call.writer.status.Load())
 			c.Response = c.writer
+			if parent := c.sessionResponse; parent != nil {
+				sw := parent.session
+				sw.callbackRequest.Store(r)
+				c.bindSessionWriter(sw)
+				defer func() {
+					if c.Request != r {
+						sw.callbackRequest.Store(c.Request)
+					}
+				}()
+			}
 			if err := invoke(next, &c); err != nil {
 				c.server.render(&c, err)
 			}
 		}))
 		return func(c *Context) error {
+			if sw := c.sessionResponse; sw != nil {
+				sw.native.Store(true)
+				defer sw.native.Store(false)
+			}
 			lifetime, _ := c.Request.Context().Value(requestLifetimeKey{}).(*requestLifetime)
 			call := &middlewareCall{base: *c, writer: c.writer, lifetime: lifetime}
 			ctx, cancel := context.WithCancel(c.Request.Context())
 			defer func() {
 				call.mu.Lock()
 				call.closed = true
+				active := call.active
 				call.mu.Unlock()
-				cancel()
+				if active == 0 && c.sessionResponse != nil && lifetime != nil {
+					lifetime.onDone(cancel)
+				} else {
+					cancel()
+				}
 			}()
 			r := c.Request.Clone(context.WithValue(ctx, middlewareContextKey{}, call))
 			c.trackNativeUploads(r)
@@ -360,8 +386,10 @@ type middlewareCall struct {
 	writer *responseWriter
 	// lifetime retains request resources for callbacks admitted before return.
 	lifetime *requestLifetime
-	// mu protects callback admission against native middleware returning.
+	// mu protects callback admission and active counts against native return.
 	mu sync.Mutex
 	// closed prevents callbacks from starting after native middleware returns.
 	closed bool
+	// active counts callbacks that need immediate cancellation on native return.
+	active int
 }

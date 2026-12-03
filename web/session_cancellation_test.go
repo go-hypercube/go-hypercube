@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -59,7 +61,7 @@ type sessionOperationKey struct{}
 // TestSessionCommitsHonorHandlerContext checks that response writes use the live
 // handler deadline and values while retaining the previously loaded SCS state.
 func TestSessionCommitsHonorHandlerContext(t *testing.T) {
-	for _, scope := range []string{"route", "group"} {
+	for _, scope := range []string{"route", "group", "native-route", "native-group", "native-global", "native-nested", "native-buffered"} {
 		for _, response := range []string{"body", "header", "flush"} {
 			for _, outcome := range []string{"deadline", "canceled", "success"} {
 				t.Run(scope+"/"+response+"/"+outcome, func(t *testing.T) {
@@ -78,6 +80,37 @@ func TestSessionCommitsHonorHandlerContext(t *testing.T) {
 								return next(c)
 							}
 						}
+						if strings.HasPrefix(scope, "native-") {
+							derive = FromMiddleware(func(next http.Handler) http.Handler {
+								return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+									if r.URL.Path != "/scoped/commit" {
+										next.ServeHTTP(w, r)
+										return
+									}
+									ctx := context.WithValue(r.Context(), sessionOperationKey{}, "handler")
+									ctx, cancel := context.WithTimeout(ctx, time.Second)
+									defer cancel()
+									if outcome == "canceled" {
+										cancel()
+									}
+									if scope == "native-buffered" {
+										rec := httptest.NewRecorder()
+										next.ServeHTTP(rec, r.WithContext(ctx))
+										for key, values := range rec.Header() {
+											w.Header()[key] = values
+										}
+										w.WriteHeader(rec.Code)
+										// Persistence failures intentionally reject the buffered body.
+										_, _ = w.Write(rec.Body.Bytes())
+										return
+									}
+									next.ServeHTTP(struct{ http.ResponseWriter }{w}, r.WithContext(ctx))
+								})
+							})
+						}
+						if scope == "native-global" {
+							s.Middleware(derive)
+						}
 						s.Web(func(r *Router) {
 							r.Get("/seed", func(c *Context) error {
 								session, err := c.Session()
@@ -86,7 +119,7 @@ func TestSessionCommitsHonorHandlerContext(t *testing.T) {
 								return c.NoContent()
 							})
 							r.Group("/scoped", func(r *Router) {
-								if scope == "group" {
+								if scope == "group" || scope == "native-group" || scope == "native-nested" {
 									r.Middleware(derive)
 								}
 								route := r.Get("/commit", func(c *Context) error {
@@ -103,7 +136,7 @@ func TestSessionCommitsHonorHandlerContext(t *testing.T) {
 										return c.Text(http.StatusOK, "commit succeeded")
 									}
 								})
-								if scope == "route" {
+								if scope == "route" || scope == "native-route" || scope == "native-nested" || scope == "native-buffered" {
 									route.Middleware(derive)
 								}
 							})
@@ -163,6 +196,116 @@ func TestSessionCommitsHonorHandlerContext(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestNativeMiddlewarePendingSessionCommit checks that nested adapters preserve
+// handler request changes and leave implicit commits live without changing callers.
+func TestNativeMiddlewarePendingSessionCommit(t *testing.T) {
+	for _, response := range []string{"implicit", "body", "header", "flush"} {
+		t.Run(response, func(t *testing.T) {
+			store := &sessionCancellationCache{values: make(map[string]string)}
+			store.onSet = func(ctx context.Context) error {
+				require.NoError(t, ctx.Err())
+				require.Equal(t, "handler", ctx.Value(sessionOperationKey{}))
+				return nil
+			}
+			s := New(testApp(t, store), WithDevelopment(true), WithCSRFKey([]byte("01234567890123456789012345678901")))
+			adapt := FromMiddleware(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx := context.WithValue(r.Context(), sessionOperationKey{}, "native")
+					next.ServeHTTP(struct{ http.ResponseWriter }{w}, r.WithContext(ctx))
+				})
+			})
+			s.Middleware(func(next Handler) Handler {
+				return func(c *Context) error {
+					original := c.Request
+					err := next(c)
+					require.Same(t, original, c.Request)
+					return err
+				}
+			}, adapt)
+			s.Web(func(r *Router) {
+				r.Get("/save", func(c *Context) error {
+					c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), sessionOperationKey{}, "handler"))
+					session, err := c.Session()
+					require.NoError(t, err)
+					session.Put("value", "saved")
+					switch response {
+					case "body":
+						return c.Text(http.StatusOK, "saved")
+					case "header":
+						return c.NoContent()
+					case "flush":
+						return http.NewResponseController(c.Response).Flush()
+					default:
+						return nil
+					}
+				}).Middleware(adapt)
+			})
+			w := request(prepare(t, s), "GET", "/save", "", "", nil)
+			wantStatus := http.StatusOK
+			if response == "header" {
+				wantStatus = http.StatusNoContent
+			}
+			require.Equal(t, wantStatus, w.Code)
+			require.Len(t, store.values, 1)
+			var saved bool
+			for _, cookie := range w.Result().Cookies() {
+				if cookie.Name == s.config.SessionCookie {
+					saved = true
+				}
+			}
+			require.True(t, saved)
+		})
+	}
+}
+
+// TestNativeSessionCallbackCancellation checks that an unfinished callback is
+// canceled and cannot persist while its copied Context outlives native return.
+func TestNativeSessionCallbackCancellation(t *testing.T) {
+	store := &sessionCancellationCache{values: make(map[string]string)}
+	s := New(testApp(t, store), WithDevelopment(true), WithCSRFKey([]byte("01234567890123456789012345678901")))
+	entered, canceled, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	s.Web(func(r *Router) {
+		r.Get("/save", func(c *Context) error {
+			session, err := c.Session()
+			require.NoError(t, err)
+			session.Put("value", "must not persist")
+			close(entered)
+			<-c.Request.Context().Done()
+			close(canceled)
+			<-release
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), sessionOperationKey{}, "late"))
+			return Abort(http.StatusBadRequest, "late failure")
+		}).Middleware(func(next Handler) Handler {
+			return func(c *Context) error {
+				original := c.Request
+				err := next(c)
+				require.Same(t, original, c.Request)
+				return err
+			}
+		}, FromMiddleware(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				go func() {
+					defer close(done)
+					// The callback owns this buffer after the native handler returns.
+					next.ServeHTTP(httptest.NewRecorder(), r)
+				}()
+				awaitSignal(t, entered)
+			})
+		}))
+	})
+	tracker := &requestTracker{done: make(chan struct{})}
+	h := tracker.wrap(prepare(t, s))
+	t.Cleanup(func() {
+		close(release)
+		awaitSignal(t, done)
+		awaitSignal(t, tracker.stop())
+	})
+	w := request(h, "GET", "/save", "", "", nil)
+	awaitSignal(t, canceled)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.Empty(t, store.values)
 }
 
 // TestSessionOperationsHonorHandlerContext checks route and group cancellation,

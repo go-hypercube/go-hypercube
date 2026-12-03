@@ -63,6 +63,8 @@ type Context struct {
 	api bool
 	// session is attached only after browser session middleware runs.
 	session *Session
+	// sessionResponse carries callback requests to browser session persistence.
+	sessionResponse *sessionRequestWriter
 	// beforeRouting selects prefix-based error defaults before an endpoint is known.
 	beforeRouting bool
 }

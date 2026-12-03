@@ -53,23 +53,24 @@ func TestAPIPrefixMatching(t *testing.T) {
 		prefixes []string
 		path     string
 		api      bool
+		location string
 	}{
-		{"empty-root", []string{""}, "/missing", true},
-		{"slash-root", []string{"/"}, "/missing", true},
-		{"trailing-slash", []string{"/api/"}, "/api", true},
-		{"prefix-root", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api", true},
-		{"prefix-slash", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api/", true},
-		{"nested", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api/missing/child", true},
-		{"encoded-parameter", []string{"/tenants/{tenant}/api"}, "/tenants/acme%2Fwest/api/missing", true},
-		{"encoded-literal", []string{"/tenants/{tenant}/api"}, "/tenants/acme/%61pi/missing", true},
-		{"encoded-pattern", []string{"/v%31/{tenant}/api"}, "/v1/acme/api/missing", true},
-		{"boundary", []string{"/tenants/{tenant}/api"}, "/tenants/acme/apix/missing", false},
-		{"encoded-boundary", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api%2Fmissing", false},
-		{"empty-parameter", []string{"/tenants/{tenant}/api"}, "/tenants//api/missing", false},
-		{"catch-all", []string{"/files/{path...}"}, "/files/a/b", true},
-		{"end-anchor", []string{"/api/{$}"}, "/api/", true},
-		{"past-end-anchor", []string{"/api/{$}"}, "/api/missing", false},
-		{"overlapping", []string{"/tenants/{tenant}/api", "/tenants/acme/{area}"}, "/tenants/acme/api/missing", true},
+		{"empty-root", []string{""}, "/missing", true, ""},
+		{"slash-root", []string{"/"}, "/missing", true, ""},
+		{"trailing-slash", []string{"/api/"}, "/api", true, ""},
+		{"prefix-root", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api", true, ""},
+		{"prefix-slash", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api/", true, ""},
+		{"nested", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api/missing/child", true, ""},
+		{"encoded-parameter", []string{"/tenants/{tenant}/api"}, "/tenants/acme%2Fwest/api/missing", true, ""},
+		{"encoded-literal", []string{"/tenants/{tenant}/api"}, "/tenants/acme/%61pi/missing", true, ""},
+		{"encoded-pattern", []string{"/v%31/{tenant}/api"}, "/v1/acme/api/missing", true, ""},
+		{"boundary", []string{"/tenants/{tenant}/api"}, "/tenants/acme/apix/missing", false, ""},
+		{"encoded-boundary", []string{"/tenants/{tenant}/api"}, "/tenants/acme/api%2Fmissing", false, ""},
+		{"empty-parameter", []string{"/tenants/{tenant}/api"}, "/tenants//api/missing", false, "/tenants/api/missing"},
+		{"catch-all", []string{"/files/{path...}"}, "/files/a/b", true, ""},
+		{"end-anchor", []string{"/api/{$}"}, "/api/", true, ""},
+		{"past-end-anchor", []string{"/api/{$}"}, "/api/missing", false, ""},
+		{"overlapping", []string{"/tenants/{tenant}/api", "/tenants/acme/{area}"}, "/tenants/acme/api/missing", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testSite(t)
@@ -77,6 +78,11 @@ func TestAPIPrefixMatching(t *testing.T) {
 				s.API(prefix, func(*Router) {})
 			}
 			w := request(prepare(t, s), "GET", tc.path, "", "", nil)
+			if tc.location != "" {
+				require.Equal(t, http.StatusTemporaryRedirect, w.Code)
+				require.Equal(t, tc.location, w.Header().Get("Location"))
+				return
+			}
 			require.Equal(t, 404, w.Code)
 			if tc.api {
 				require.Equal(t, "application/json; charset=utf-8", w.Header().Get("Content-Type"))

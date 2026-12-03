@@ -273,6 +273,7 @@ func (s *Server) endpoint(h Handler, api bool) http.Handler {
 			if sw, ok := w.(*sessionWriter); ok {
 				// Middleware can replace c.Request after the session was loaded.
 				sw.request = func() *http.Request { return c.Request }
+				c.bindSessionWriter(sw)
 			}
 		}
 		err := invoke(h, c)
