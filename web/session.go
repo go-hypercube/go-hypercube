@@ -169,7 +169,7 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 		flashed, _ := s.sessions.Pop(ctx, "_hypercube_flash").(map[string]any)
 		session := &Session{manager: s.sessions, ctx: ctx, flash: flashed}
 		r = r.WithContext(context.WithValue(r.Context(), sessionContextKey{}, session))
-		sw := &sessionWriter{ResponseWriter: w, server: s, request: r, session: session}
+		sw := &sessionWriter{ResponseWriter: w, server: s, request: func() *http.Request { return r }, session: session}
 		next.ServeHTTP(sw, r)
 		_ = sw.commit()
 	})
@@ -179,8 +179,9 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 // writes, or flushes, suppressing the original response if persistence fails.
 type sessionWriter struct {
 	http.ResponseWriter
-	server    *Server
-	request   *http.Request
+	server *Server
+	// request supplies the current handler request, including middleware contexts.
+	request   func() *http.Request
 	session   *Session
 	committed bool
 	err       error
@@ -198,7 +199,8 @@ func (w *sessionWriter) commit() error {
 	}
 	w.committed = true
 	manager := w.server.sessions
-	ctx := w.session.ctx
+	r := w.request()
+	ctx := sessionOperationContext{Context: r.Context(), state: w.session.ctx}
 	switch manager.Status(ctx) {
 	case scs.Modified:
 		var token string
@@ -213,7 +215,7 @@ func (w *sessionWriter) commit() error {
 	if w.err != nil {
 		// This error bypasses response-transforming middleware entirely.
 		w.ResponseWriter.Header().Del("Content-Encoding")
-		w.server.render(w.server.newContext(w.ResponseWriter, w.request, false), fmt.Errorf("save session: %w", w.err))
+		w.server.render(w.server.newContext(w.ResponseWriter, r, false), fmt.Errorf("save session: %w", w.err))
 	}
 	return w.err
 }

@@ -257,6 +257,10 @@ func (s *Server) endpoint(h Handler, api bool) http.Handler {
 		c := s.newContext(w, r, api)
 		if !api {
 			c.session, _ = r.Context().Value(sessionContextKey{}).(*Session)
+			if sw, ok := w.(*sessionWriter); ok {
+				// Middleware can replace c.Request after the session was loaded.
+				sw.request = func() *http.Request { return c.Request }
+			}
 		}
 		err := invoke(h, c)
 		if err != nil {
