@@ -182,8 +182,13 @@ additional provider from an already authenticated account; the last enabled
 usable login method cannot be removed.
 
 Browser sign-in starts with POST `/auth/oauth/{provider}`. Linking starts with
-POST `/auth/oauth/{provider}/link`. Cross-site callbacks are isolated from
-ordinary browser routes and cannot establish a session alone: completion must
+POST `/auth/oauth/{provider}/link`. With `UI` enabled, these endpoints render a
+handoff page with automatic navigation and a fallback link to the provider.
+This ends the form submission before leaving the origin, so Chromium's
+`form-action 'self'` policy permits the navigation. Screens use the `same-origin`
+referrer policy to support browser CSRF checks without sending referrers to
+external providers. Cross-site callbacks are isolated from ordinary browser
+routes and cannot establish a session alone: completion must
 prove the original browser binding. Apple's POST callback therefore works
 without weakening CSRF on application forms.
 

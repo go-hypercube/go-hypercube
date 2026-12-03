@@ -253,6 +253,12 @@ func (s *Service) endpoint(guard Guard, action string) web.Handler {
 			var start OAuthStart
 			start, e = s.BeginOAuth(ctx, c.Param("provider"), OAuthOptions{Login: options, BrowserBinding: binding, MobileRedirect: input.MobileRedirect, MobileChallenge: input.MobileChallenge, LinkTo: linkTo})
 			if e == nil && guard == SessionGuard {
+				if s.options.UI {
+					// Commit a document before leaving the origin: Chromium applies
+					// the submitting form's form-action policy to HTTP redirects.
+					c.Response.Header().Set("Refresh", "0;url="+start.URL)
+					return s.render(c, ViewData{Title: "Continue signing in", Links: []ViewLink{{"Continue to provider", start.URL}}})
+				}
 				return c.Redirect(http.StatusSeeOther, start.URL)
 			}
 			data = start

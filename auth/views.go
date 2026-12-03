@@ -83,7 +83,8 @@ func (s *Service) render(c *web.Context, v ViewData) error { return s.renderStat
 // renderStatus renders a screen through the configured renderer or built-in template.
 func (s *Service) renderStatus(c *web.Context, status int, v ViewData) error {
 	c.Response.Header().Set("Cache-Control", "no-store")
-	c.Response.Header().Set("Referrer-Policy", "no-referrer")
+	// Keep same-origin form POSTs from acquiring an opaque Origin that CSRF rejects.
+	c.Response.Header().Set("Referrer-Policy", "same-origin")
 	c.Response.Header().Set("X-Content-Type-Options", "nosniff")
 	c.Response.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 	v.CSRF = c.CSRFToken()

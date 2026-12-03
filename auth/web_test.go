@@ -227,17 +227,108 @@ func TestBrowserFormsCSRFRememberAndSessionRotation(t *testing.T) {
 	}
 }
 
+// oauthNavigationURL checks the document handoff that ends the form submission
+// before a Refresh navigation leaves the application's form-action policy.
+func oauthNavigationURL(t *testing.T, b []byte, response *http.Response) string {
+	t.Helper()
+	if response.StatusCode != http.StatusOK || response.Header.Get("Location") != "" {
+		t.Fatalf("expected an OAuth handoff document, got %d %s", response.StatusCode, b)
+	}
+	if !strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") {
+		t.Fatal("OAuth handoff must render an HTML document")
+	}
+	if !strings.Contains(response.Header.Get("Content-Security-Policy"), "form-action 'self';") {
+		t.Fatal("OAuth handoff weakened the form-action policy")
+	}
+	if response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Referrer-Policy") != "same-origin" {
+		t.Fatal("OAuth handoff must protect authorization parameters")
+	}
+	address, ok := strings.CutPrefix(response.Header.Get("Refresh"), "0;url=")
+	if !ok || address == "" {
+		t.Fatal("OAuth handoff is missing its automatic navigation")
+	}
+	link := regexp.MustCompile(`href="([^"]+)"`).FindSubmatch(b)
+	if len(link) != 2 || html.UnescapeString(string(link[1])) != address {
+		t.Fatal("OAuth handoff is missing a matching fallback link")
+	}
+	return address
+}
+
+// TestBrowserOAuthUsesDocumentNavigation covers sign-in and account linking with
+// the built-in UI while retaining direct redirects for applications without it.
+func TestBrowserOAuthUsesDocumentNavigation(t *testing.T) {
+	for _, ui := range []bool{true, false} {
+		name := "without_ui"
+		if ui {
+			name = "with_ui"
+		}
+		t.Run(name, func(t *testing.T) {
+			provider := newProtocolServer(t)
+			f := newFixture(t, func(o *Options) {
+				o.BaseURL = "https://app.example"
+				o.Providers["oidc"] = provider.provider()
+			})
+			server, client, _ := authSite(t, f, func(o *Options) { o.UI = ui })
+			f.register(t, "oauth@example.com", SessionGuard)
+			_, b, _ := httpJSON(t, client, http.MethodGet, server.URL+"/auth/csrf", nil, "")
+			var payload map[string]string
+			must(t, json.Unmarshal(b, &payload))
+			code, b, _ := postForm(t, client, server.URL+"/auth/login", url.Values{"_token": {payload["csrf_token"]}, "kind": {"email"}, "value": {"oauth@example.com"}, "password": {testPassword}})
+			if ui && code != http.StatusSeeOther || !ui && code != http.StatusOK {
+				t.Fatalf("login %d %s", code, b)
+			}
+			for _, action := range []struct{ page, path string }{
+				{"/auth/login", "/auth/oauth/oidc"},
+				{"/auth/account", "/auth/oauth/oidc/link"},
+			} {
+				t.Run(action.path, func(t *testing.T) {
+					_, b, _ := httpJSON(t, client, http.MethodGet, server.URL+"/auth/csrf", nil, "")
+					must(t, json.Unmarshal(b, &payload))
+					csrf := payload["csrf_token"]
+					if ui {
+						code, page, response := httpJSON(t, client, http.MethodGet, server.URL+action.page, nil, "")
+						if code != http.StatusOK || !strings.Contains(string(page), `action="`+action.path+`"`) || !strings.Contains(response.Header.Get("Content-Security-Policy"), "form-action 'self';") {
+							t.Fatalf("missing protected provider form: %d %s", code, page)
+						}
+						if response.Header.Get("Referrer-Policy") != "same-origin" {
+							t.Fatal("browser forms need a non-opaque same-origin Origin for CSRF")
+						}
+						csrf = htmlField(t, page, "_token")
+					}
+					code, _, _ := postForm(t, client, server.URL+action.path, nil)
+					if code != http.StatusForbidden {
+						t.Fatalf("OAuth start accepted missing CSRF: %d", code)
+					}
+					code, b, response := postForm(t, client, server.URL+action.path, url.Values{"_token": {csrf}})
+					address := response.Header.Get("Location")
+					if ui {
+						address = oauthNavigationURL(t, b, response)
+					} else if code != http.StatusSeeOther || response.Header.Get("Refresh") != "" {
+						t.Fatalf("expected a direct redirect without UI: %d %s", code, b)
+					}
+					authorize, e := url.Parse(address)
+					must(t, e)
+					q := authorize.Query()
+					if authorize.Scheme+"://"+authorize.Host != provider.server.URL || authorize.Path != "/authorize" || q.Get("state") == "" || q.Get("nonce") == "" || q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256" {
+						t.Fatalf("incorrect authorization navigation: %s", address)
+					}
+					if strings.HasSuffix(action.path, "/link") && q.Get("prompt") != "login" {
+						t.Fatal("account linking must request fresh authentication")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestAppleStyleCrossSitePOSTResumesOnlyBoundBrowser(t *testing.T) {
 	provider := newProtocolServer(t)
 	f := newFixture(t, func(o *Options) { o.BaseURL = "https://app.example"; o.Providers["apple"] = provider.provider() })
 	server, client, _ := authSite(t, f, nil)
 	_, b, _ := httpJSON(t, client, "GET", server.URL+"/auth/login", nil, "")
 	csrf := htmlField(t, b, "_token")
-	code, b, response := postForm(t, client, server.URL+"/auth/oauth/apple", url.Values{"_token": {csrf}})
-	if code != 303 {
-		t.Fatalf("start %d %s", code, b)
-	}
-	authorize, e := url.Parse(response.Header.Get("Location"))
+	_, b, response := postForm(t, client, server.URL+"/auth/oauth/apple", url.Values{"_token": {csrf}})
+	authorize, e := url.Parse(oauthNavigationURL(t, b, response))
 	must(t, e)
 	q := authorize.Query()
 	providerCode := provider.code(t, "web-client", "apple-user", q.Get("nonce"), q.Get("code_challenge"))
@@ -245,7 +336,7 @@ func TestAppleStyleCrossSitePOSTResumesOnlyBoundBrowser(t *testing.T) {
 	outsiderClient.Jar = nil
 	outsider := &outsiderClient
 	outsider.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	code, b, response = postForm(t, outsider, server.URL+"/api/auth/callbacks/apple", url.Values{"state": {q.Get("state")}, "code": {providerCode}})
+	code, b, response := postForm(t, outsider, server.URL+"/api/auth/callbacks/apple", url.Values{"state": {q.Get("state")}, "code": {providerCode}})
 	if code != 303 {
 		t.Fatalf("callback %d %s", code, b)
 	}
