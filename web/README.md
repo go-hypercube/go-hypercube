@@ -106,8 +106,8 @@ form method overrides.
 
 `c.Session()` returns a request-scoped session or `ErrSessionUnavailable`. Session
 methods include Get, Put, Delete, Renew, Invalidate, Flash and Flashed. Mutate the
-session before writing or flushing. Renew the token on privilege changes. Values
-use SCS's gob codec; register custom concrete value types with `encoding/gob`.
+session before writing or flushing. Renew the token on privilege changes. Keys and values are strings. `Get(key)` returns `(string, bool)`. Structured
+application values can be explicitly encoded as JSON strings.
 Flash values survive the redirect and are removed at the next browser request.
 Cache errors fail the response instead of silently discarding session changes.
 Concurrent writes to the same session use last-write-wins semantics; the portable
@@ -123,8 +123,8 @@ writing, so template errors do not produce partial pages. Helpers are:
 - `{{flash "notice"}}`, `{{old "email"}}`, `{{fieldErrors "email"}}`
 
 CSRF tokens are accepted from `_token` or `X-CSRF-Token`. CSRF rejection returns
-403. CORS is available as opt-in middleware. No database model binding, template
-compiler, authentication system, or project generator is included.
+403. CORS is available as opt-in middleware. The optional [auth package](../auth/README.md) provides authentication. Database
+model binding, a template compiler, and a project generator are not included.
 
 ## Configuration and ownership
 
@@ -145,7 +145,7 @@ whole configuration, so start with `DefaultOptions()`. `WithAddress`,
 | APP_KEY | Required for Web routes: base64-encoded 32 random bytes |
 | SESSION_LIFETIME | `2h` |
 | SESSION_STORE_TIMEOUT | `5s` |
-| SESSION_PREFIX | `hypercube:web:session:` |
+| SESSION_PREFIX | `hypercube:session:` |
 | SESSION_COOKIE | `hypercube_session` |
 
 Cookies are HttpOnly, SameSite=Lax, host-only, path `/`, and Secure unless explicit
@@ -413,3 +413,25 @@ site.API("", func(r *web.Router) {
 Recovery, access logging, body limits, and browser CSRF remain built in. Application
 localization belongs in application middleware or a plugin; no rate limiter is
 included in this middleware package.
+
+## Shared sessions and API data
+
+The default browser provider is `application.Sessions()`. Configure it through
+`app.Options.Sessions`, or override browser storage with
+`web.WithSessionProvider(provider)`. `SESSION_LIFETIME`, `SESSION_STORE_TIMEOUT`
+and `SESSION_PREFIX` configure the application's default cache provider;
+`SESSION_COOKIE` remains a web setting. Session options formerly in `web.Options`
+now belong to `session.Options`.
+
+API routes remain stateless until middleware is installed. For provider-issued
+credentials use `web.BearerSessions(provider)`; for first-party auth access tokens
+use `auth.RequireAuth(auth.BearerGuard)`. Both expose string data through
+`c.Session()`, commit changes before writing, and never issue cookies on API routes.
+
+To issue a general API credential, create a session, put values, call
+`Save(ctx)`, and return its token explicitly. After `Renew(ctx)` or changing a
+deadline, call `Save(ctx)` and return the replacement token to the client.
+`web.Context.UseSession` is the integration point for trusted authentication
+middleware and requires an already-authorized session.
+
+See [session configuration and examples](../session/README.md).

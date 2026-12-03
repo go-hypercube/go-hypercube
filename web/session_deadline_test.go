@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -28,17 +29,16 @@ func TestSessionSetDeadlineControlsCookieAndCacheExpiry(t *testing.T) {
 	}
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.Name == "hypercube_session" {
-			cookieDeadline := time.Unix(deadline.Unix()+1, 0)
+			cookieDeadline := deadline
 			if !cookie.Expires.Equal(cookieDeadline) {
 				t.Fatalf("expiry %s, want %s", cookie.Expires, cookieDeadline)
 			}
-			data, found, err := s.sessions.Store.Find(cookie.Value)
-			if err != nil || !found {
-				t.Fatalf("stored session: %t %v", found, err)
+			loaded, err := s.sessions.Load(context.Background(), cookie.Value)
+			if err != nil {
+				t.Fatal(err)
 			}
-			expiry, _, err := s.sessions.Codec.Decode(data)
-			if err != nil || !expiry.Equal(deadline) {
-				t.Fatalf("stored deadline: %s %v", expiry, err)
+			if !loaded.Deadline().Equal(deadline) {
+				t.Fatalf("deadline %s", loaded.Deadline())
 			}
 			return
 		}

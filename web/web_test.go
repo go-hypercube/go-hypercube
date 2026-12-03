@@ -381,7 +381,11 @@ func TestSessionRenewInvalidateAndStateless(t *testing.T) {
 					return err
 				}
 			}
-			return c.JSON(200, session.Get("value"))
+			value, found := session.Get("value")
+			if !found {
+				return c.JSON(200, nil)
+			}
+			return c.JSON(200, value)
 		})
 	})
 	s.API("/api", func(r *Router) {
@@ -560,3 +564,6 @@ func TestConcurrentPreparationAndListenerFailure(t *testing.T) {
 	require.Equal(t, "stop:x", events[len(events)-1])
 	require.ErrorIs(t, other.Run(t.Context()), ErrStarted)
 }
+
+// sessionString extracts a value when a test separately establishes its presence.
+func sessionString(s *Session, key string) string { v, _ := s.Get(key); return v }

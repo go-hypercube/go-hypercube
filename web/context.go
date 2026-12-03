@@ -1,7 +1,7 @@
 package web
 
 import (
-	"encoding/gob"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -18,13 +18,6 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/gorilla/csrf"
 )
-
-// init registers the concrete map types used by session flash values with gob.
-func init() {
-	gob.Register(map[string]any{})
-	gob.Register(map[string]string{})
-	gob.Register(map[string][]string{})
-}
 
 // HTTPError carries an HTTP error status and a message safe to show to clients.
 // The default renderer replaces statuses outside 400–599 with a generic 500.
@@ -250,7 +243,8 @@ func (c *Context) FlashInput(fields ...string) error {
 	for _, key := range fields {
 		values[key] = c.Request.PostForm.Get(key)
 	}
-	session.Flash("old", values)
+	encoded, _ := json.Marshal(values)
+	session.Flash("old", string(encoded))
 	return nil
 }
 
@@ -294,14 +288,16 @@ func (c *Context) viewFuncs() template.FuncMap {
 			if c.session == nil {
 				return ""
 			}
-			v, _ := c.session.Flashed("old").(map[string]string)
+			var v map[string]string
+			_ = json.Unmarshal([]byte(c.session.Flashed("old")), &v)
 			return v[key]
 		},
 		"fieldErrors": func(key string) []string {
 			if c.session == nil {
 				return nil
 			}
-			v, _ := c.session.Flashed("errors").(map[string][]string)
+			var v map[string][]string
+			_ = json.Unmarshal([]byte(c.session.Flashed("errors")), &v)
 			return v[key]
 		},
 	}

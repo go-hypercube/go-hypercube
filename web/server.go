@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -15,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/alexedwards/scs/v2"
 	"github.com/go-hypercube/go-hypercube/app"
+	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/go-playground/validator/v10"
 	"github.com/gorilla/csrf"
 	"github.com/gorilla/schema"
@@ -35,7 +36,7 @@ type Server struct {
 	beforeRouting []Middleware
 	// apiScopes match prefixes separately so overlapping wildcard scopes can coexist.
 	apiScopes []*http.ServeMux
-	sessions  *scs.SessionManager
+	sessions  *session.Provider
 	templates *template.Template
 	validator *validator.Validate
 	decoder   *schema.Decoder
@@ -237,19 +238,11 @@ func register(mux *http.ServeMux, pattern string, h http.Handler) (err error) {
 	return nil
 }
 
-// configureSessions builds a cache-backed session manager with browser cookie
-// defaults and no store cleanup goroutine.
+// configureSessions selects the explicit provider or the application default.
 func (s *Server) configureSessions() {
-	// scs.New starts a memory-store cleanup goroutine even when the store is
-	// immediately replaced. Construct the manager with our store instead.
-	s.sessions = &scs.SessionManager{
-		Store:    &cacheStore{s.application.Cache(), s.config.SessionPrefix, s.config.StoreTimeout},
-		Lifetime: s.config.SessionLifetime,
-		Codec:    scs.GobCodec{},
-		Cookie: scs.SessionCookie{
-			Name: s.config.SessionCookie, Path: "/", HttpOnly: true,
-			Secure: !s.config.Development, SameSite: http.SameSiteLaxMode, Persist: true,
-		},
+	s.sessions = s.config.Sessions
+	if s.sessions == nil {
+		s.sessions = s.application.Sessions()
 	}
 }
 
@@ -279,6 +272,9 @@ func (s *Server) endpoint(h Handler, api bool) http.Handler {
 		err := invoke(h, c)
 		if err != nil {
 			s.render(c, err)
+		}
+		if api && c.sessionResponse != nil {
+			_ = c.sessionResponse.session.commit()
 		}
 	})
 }
@@ -351,7 +347,8 @@ func (s *Server) render(c *Context, err error) {
 	if errors.As(err, &ve) {
 		status, message, fields = 422, "Validation failed", ve.Fields
 		if !c.api && c.session != nil {
-			c.session.Flash("errors", fields)
+			encoded, _ := json.Marshal(fields)
+			c.session.Flash("errors", string(encoded))
 			if writeErr := c.Redirect(303, safeBack(c.Request)); writeErr != nil {
 				c.Logger().Error("write redirect", "error", writeErr)
 			}
