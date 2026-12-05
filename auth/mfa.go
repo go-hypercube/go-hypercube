@@ -104,9 +104,10 @@ func (s *Service) CompleteMFA(ctx context.Context, token, code string, recovery 
 }
 
 // enrollmentOwner accepts either a full recent session or a restricted primary
-// authentication challenge. The latter can only enroll MFA and cannot read data.
+// authentication challenge. A supplied challenge takes precedence over the session
+// and can only enroll MFA, not read data.
 func (s *Service) enrollmentOwner(ctx context.Context, r Repository, p *Principal, token string) (string, error) {
-	if p != nil {
+	if p != nil && token == "" {
 		g, e := s.recent(ctx, r, *p)
 		return g.UserID, e
 	}
@@ -215,7 +216,7 @@ func (s *Service) ConfirmMFAEnrollment(ctx context.Context, p *Principal, token,
 			return e
 		}
 		var payload primaryPayload
-		if p == nil {
+		if token != "" {
 			c, e := s.readChallenge(r, token, "enroll_mfa")
 			if e != nil {
 				return e
@@ -232,7 +233,7 @@ func (s *Service) ConfirmMFAEnrollment(ctx context.Context, p *Principal, token,
 		if e = s.revokeAll(r, userID); e != nil {
 			return e
 		}
-		if p == nil {
+		if token != "" {
 			out.Result, e = s.issueGrant(ctx, r, userID, payload.Method, payload.Options, payload.AuthenticatedAt, s.now().UnixMilli())
 		}
 		return e

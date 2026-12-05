@@ -511,6 +511,9 @@ func (s *Service) BeginIdentifierChange(ctx context.Context, p Principal, kind I
 		if e != nil {
 			return e
 		}
+		if e = s.limit(r, "identifier-send:"+g.UserID, 1, s.options.ResendCooldown); e != nil {
+			return e
+		}
 		if e = s.limit(r, "send:"+identifierID(kind, value), 1, s.options.ResendCooldown); e != nil {
 			return e
 		}

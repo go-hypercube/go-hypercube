@@ -479,3 +479,48 @@ func TestTokenStorageFailureRollsBackGrant(t *testing.T) {
 		t.Fatalf("partial grant survived: %d", len(sessions))
 	}
 }
+
+// TestIdentifierChangeAccountCooldown prevents rotating destinations from bypassing limits.
+func TestIdentifierChangeAccountCooldown(t *testing.T) {
+	f := newFixture(t, nil)
+	a := f.register(t, "a@example.com", SessionGuard)
+	b := f.register(t, "b@example.com", SessionGuard)
+	_, e := f.s.BeginIdentifierChange(f.ctx, *a.Principal, Phone, "+14155550123", "")
+	must(t, e)
+	for _, value := range []string{"+14155550124", "+14155550125"} {
+		_, e = f.s.BeginIdentifierChange(f.ctx, *a.Principal, Phone, value, "")
+		checkError(t, e, ErrRateLimited)
+	}
+	_, e = f.s.BeginIdentifierChange(f.ctx, *b.Principal, Phone, "+14155550123", "")
+	checkError(t, e, ErrRateLimited)
+	f.clock.Advance(f.s.options.ResendCooldown)
+	_, e = f.s.BeginIdentifierChange(f.ctx, *a.Principal, Phone, "+14155550124", "")
+	must(t, e)
+}
+
+// TestEnrollmentChallengeOverridesSession protects account switching during enrollment.
+func TestEnrollmentChallengeOverridesSession(t *testing.T) {
+	f := newFixture(t, nil)
+	a := f.register(t, "a@example.com", SessionGuard)
+	f.s.options.MFA = MFARequired
+	b := f.register(t, "b@example.com", BearerGuard)
+	_, e := f.s.BeginMFAEnrollment(f.ctx, a.Principal, "invalid")
+	checkError(t, e, ErrInvalidChallenge)
+	enroll, e := f.s.BeginMFAEnrollment(f.ctx, a.Principal, b.Challenge)
+	must(t, e)
+	code, e := totp.GenerateCode(enroll.Secret, f.clock.Now())
+	must(t, e)
+	result, e := f.s.ConfirmMFAEnrollment(f.ctx, a.Principal, b.Challenge, code)
+	must(t, e)
+	if result.Principal == nil || result.Principal.UserID == a.Principal.UserID {
+		t.Fatal("enrollment did not complete for challenge owner")
+	}
+	f.s.options.MFA = MFAOptional
+	_, e = f.s.AuthenticateSession(f.ctx, a.Principal.SessionID)
+	must(t, e)
+	var count int
+	must(t, f.db.QueryRow("SELECT COUNT(*) FROM auth_factors WHERE id=?", a.Principal.UserID).Scan(&count))
+	if count != 0 {
+		t.Fatal("created factor for cookie owner")
+	}
+}
