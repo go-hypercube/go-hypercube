@@ -125,7 +125,7 @@ func TestSessionCommitsHonorHandlerContext(t *testing.T) {
 								route := r.Get("/commit", func(c *Context) error {
 									session, err := c.Session()
 									require.NoError(t, err)
-									require.Equal(t, "retained", session.Get("value"))
+									require.Equal(t, "retained", sessionString(session, "value"))
 									session.Put("value", "updated")
 									switch response {
 									case "header":
@@ -143,7 +143,7 @@ func TestSessionCommitsHonorHandlerContext(t *testing.T) {
 							r.Get("/read", func(c *Context) error {
 								session, err := c.Session()
 								require.NoError(t, err)
-								return c.Text(http.StatusOK, session.Get("value").(string))
+								return c.Text(http.StatusOK, sessionString(session, "value"))
 							})
 						})
 						h := prepare(t, s)
@@ -354,7 +354,7 @@ func TestSessionOperationsHonorHandlerContext(t *testing.T) {
 								route := r.Get("/operation", func(c *Context) error {
 									session, err := c.Session()
 									require.NoError(t, err)
-									require.Equal(t, "retained", session.Get("value"))
+									require.Equal(t, "retained", sessionString(session, "value"))
 									if operation == "renew" {
 										err = session.Renew(c.Request.Context())
 									} else {

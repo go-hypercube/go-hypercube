@@ -347,6 +347,12 @@ func FromMiddleware(m func(http.Handler) http.Handler) Middleware {
 			if err := invoke(next, &c); err != nil {
 				c.server.render(&c, err)
 			}
+			// A session attached inside this callback is absent from the outer
+			// Context. Finalize it before native callback cancellation, including
+			// handlers that leave their response unwritten.
+			if c.api && call.base.sessionResponse == nil && c.sessionResponse != nil {
+				_ = c.sessionResponse.session.commit()
+			}
 		}))
 		return func(c *Context) error {
 			if sw := c.sessionResponse; sw != nil {

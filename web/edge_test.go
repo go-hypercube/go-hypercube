@@ -15,6 +15,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/session"
+
 	"github.com/go-hypercube/go-hypercube/cache"
 	memorycache "github.com/go-hypercube/hypercube-cache-memory"
 	"github.com/stretchr/testify/require"
@@ -162,19 +164,19 @@ func TestSessionReadFailureAndCookies(t *testing.T) {
 
 func TestSessionStoreExpiryAndCancellation(t *testing.T) {
 	mem := memorycache.New()
-	store := &cacheStore{mem, "test:", time.Second}
-	require.NoError(t, store.CommitCtx(t.Context(), "token", []byte("data"), time.Now().Add(time.Hour)))
-	data, found, err := store.FindCtx(t.Context(), "token")
+	store := session.CacheStore{Cache: mem}
+	require.NoError(t, store.Save(t.Context(), "token", session.Record{Values: map[string]string{"value": "data"}, ExpiresAt: time.Now().Add(time.Hour)}))
+	data, err := store.Load(t.Context(), "token")
 	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, "data", string(data))
-	require.NoError(t, store.CommitCtx(t.Context(), "token", nil, time.Now().Add(-time.Second)))
-	_, found, err = store.FindCtx(t.Context(), "token")
+	require.Equal(t, "data", data.Values["value"])
+	require.NoError(t, store.Save(t.Context(), "token", session.Record{ExpiresAt: time.Now().Add(-time.Second)}))
+	_, err = store.Load(t.Context(), "token")
+	require.ErrorIs(t, err, session.ErrNotFound)
+	provider, err := session.New(session.Options{Store: store})
 	require.NoError(t, err)
-	require.False(t, found)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, _, err = store.FindCtx(ctx, "token")
+	_, err = provider.Load(ctx, "token")
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -303,7 +305,8 @@ func TestNestedServersHaveIsolatedSessions(t *testing.T) {
 	inner.Web(func(r *Router) {
 		r.Get("/", func(c *Context) error {
 			session, _ := c.Session()
-			require.Nil(t, session.Get("outer"))
+			_, present := session.Get("outer")
+			require.False(t, present)
 			session.Put("inner", "value")
 			return ok(c)
 		})
@@ -315,7 +318,8 @@ func TestNestedServersHaveIsolatedSessions(t *testing.T) {
 			session, _ := c.Session()
 			session.Put("outer", "value")
 			nested.ServeHTTP(c.Response, c.Request)
-			require.Nil(t, session.Get("inner"))
+			_, present := session.Get("inner")
+			require.False(t, present)
 			return nil
 		})
 	})

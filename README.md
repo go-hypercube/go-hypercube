@@ -150,3 +150,15 @@ resource controllers, middleware, request validation, sessions, CSRF protection,
 Go templates, and coordinated startup/shutdown. The core remains independent of
 HTTP. Run `go run ./examples/web` for a local form and JSON API example, or use the
 package's bootstrap contract in generated projects.
+
+## Authentication and shared sessions
+
+The optional first-party [`auth` package](auth/README.md) provides password,
+OAuth/OIDC and MFA flows, browser authentication, and API access/refresh tokens.
+Register it explicitly with `application.UsePlugin`. Run `go run ./examples/auth`
+with the example's environment configuration after applying migrations.
+
+The [`session` package](session/README.md) provides string session data with
+cache-only, SQL-only, or SQL-plus-cache storage and replaceable random/JWT token
+strategies. Configure the application provider through `app.Options.Sessions`;
+web and auth consume it without adding authentication dependencies to `app`.

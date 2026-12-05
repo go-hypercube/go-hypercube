@@ -2,6 +2,7 @@ package middleware_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -36,9 +37,17 @@ func TestTimeoutPreservesPendingSessionWrites(t *testing.T) {
 							return err
 						}
 						if result == "validation" {
-							return c.JSON(http.StatusOK, session.Flashed("errors"))
+							v := session.Flashed("errors")
+							if v == "" {
+								return c.JSON(http.StatusOK, nil)
+							}
+							return c.JSON(http.StatusOK, json.RawMessage(v))
 						}
-						return c.JSON(http.StatusOK, session.Get("value"))
+						v, found := session.Get("value")
+						if !found {
+							return c.JSON(http.StatusOK, nil)
+						}
+						return c.JSON(http.StatusOK, v)
 					})
 					r.Group("/scoped", func(r *web.Router) {
 						if scope == "group" {

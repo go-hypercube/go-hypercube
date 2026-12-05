@@ -19,6 +19,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/go-hypercube/go-hypercube/seeder"
+	"github.com/go-hypercube/go-hypercube/session"
 )
 
 type App struct {
@@ -68,7 +69,15 @@ func New(op *Options) (*App, error) {
 	if err := op.validate(); err != nil {
 		return nil, err
 	}
-	return &App{
+	sessions := op.Sessions
+	if sessions == nil {
+		var err error
+		sessions, err = session.FromConfig(op.Config, op.Cache)
+		if err != nil {
+			return nil, err
+		}
+	}
+	application := &App{
 		config:    op.Config,
 		database:  op.Database,
 		dialect:   op.DatabaseDialect,
@@ -77,7 +86,9 @@ func New(op *Options) (*App, error) {
 		queue:     op.Queue,
 		services:  container.NewServiceContainer(),
 		scheduler: op.Scheduler,
-	}, nil
+	}
+	Bind(application, sessions)
+	return application, nil
 }
 
 func (app *App) Config() config.Config     { return app.config }
@@ -86,7 +97,12 @@ func (app *App) Cache() cache.Cache        { return app.cache }
 func (app *App) Logger() *slog.Logger      { return app.logger }
 func (app *App) Dialect() database.Dialect { return app.dialect }
 
+// Sessions returns the shared session provider registered with this application.
+func (app *App) Sessions() *session.Provider { return Resolve[*session.Provider](app) }
+
 type Options struct {
+	// Sessions optionally selects shared session storage and token behavior.
+	Sessions *session.Provider
 	// Scheduler is optional. Its owner controls Start and Shutdown.
 	Scheduler *scheduler.Scheduler
 	Queue     queue.Queue

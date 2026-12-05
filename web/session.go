@@ -9,146 +9,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/alexedwards/scs/v2"
-	"github.com/go-hypercube/go-hypercube/cache"
+	"github.com/go-hypercube/go-hypercube/session"
 )
 
-// cacheStore adapts the application cache to SCS with namespaced keys and a
-// timeout for every operation. It does not own the cache's lifecycle.
-type cacheStore struct {
-	cache   cache.Cache
-	prefix  string
-	timeout time.Duration
-}
-
-var _ scs.CtxStore = (*cacheStore)(nil)
-
-// Delete removes token using a background context bounded by the store timeout.
-func (s *cacheStore) Delete(token string) error { return s.DeleteCtx(context.Background(), token) }
-
-// Find looks up token using a background context bounded by the store timeout.
-func (s *cacheStore) Find(token string) ([]byte, bool, error) {
-	return s.FindCtx(context.Background(), token)
-}
-
-// Commit saves session bytes until expiry using a background context bounded by
-// the store timeout. An expired deadline removes the session instead.
-func (s *cacheStore) Commit(token string, b []byte, expiry time.Time) error {
-	return s.CommitCtx(context.Background(), token, b, expiry)
-}
-
-// DeleteCtx removes the namespaced session key, honoring ctx and the store timeout.
-func (s *cacheStore) DeleteCtx(ctx context.Context, token string) error {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return s.cache.Delete(ctx, s.prefix+token)
-}
-
-// FindCtx loads session bytes, honoring ctx and the store timeout. A missing
-// cache key returns nil, false, nil; other cache errors are returned to the caller.
-func (s *cacheStore) FindCtx(ctx context.Context, token string) ([]byte, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	v, err := s.cache.Get(ctx, s.prefix+token)
-	if errors.Is(err, cache.ErrNotFound) {
-		return nil, false, nil
-	}
-	return []byte(v), err == nil, err
-}
-
-// CommitCtx saves session bytes with a TTL derived from expiry, honoring ctx and
-// the store timeout. Deadlines at or before the current time delete the key.
-func (s *cacheStore) CommitCtx(ctx context.Context, token string, b []byte, expiry time.Time) error {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ttl := time.Until(expiry)
-	if ttl <= 0 {
-		return s.cache.Delete(ctx, s.prefix+token)
-	}
-	return s.cache.Set(ctx, s.prefix+token, string(b), ttl)
-}
-
-// ErrSessionUnavailable is returned when a context has no browser session,
-// including on stateless API routes.
+// ErrSessionUnavailable means this request has no attached session.
 var ErrSessionUnavailable = errors.New("session unavailable on stateless route")
 
+// sessionContextKey identifies the browser session loaded for this request.
 type sessionContextKey struct{}
 
-// Session is request scoped. Update it before writing the response. Values must
-// be supported by SCS's gob codec; register custom concrete types with encoding/gob.
-type Session struct {
-	manager *scs.SessionManager
-	ctx     context.Context
-	flash   map[string]any
-}
-
-// Get returns the value stored under key, or nil when the key is absent.
-func (s *Session) Get(key string) any { return s.manager.Get(s.ctx, key) }
-
-// Put stores value under key for persistence before the response is written.
-// Values must be supported by the session's gob codec.
-func (s *Session) Put(key string, value any) { s.manager.Put(s.ctx, key, value) }
-
-// Delete removes key from the session before the response is written.
-func (s *Session) Delete(key string) { s.manager.Remove(s.ctx, key) }
-
-// Renew rotates the session token while preserving its data and deleting the old
-// token from the store. Call it before writing, for example after a privilege change.
-// Pass the active Request.Context() so store operations honor handler cancellation.
-func (s *Session) Renew(ctx context.Context) error {
-	return s.manager.RenewToken(sessionOperationContext{Context: ctx, state: s.ctx})
-}
-
-// Invalidate destroys the session data and token. Call it before writing so the
-// response can expire the browser's session cookie.
-// Pass the active Request.Context() so store operations honor handler cancellation.
-func (s *Session) Invalidate(ctx context.Context) error {
-	return s.manager.Destroy(sessionOperationContext{Context: ctx, state: s.ctx})
-}
-
-// sessionOperationContext preserves private SCS values while using the caller's
-// cancellation, deadline, and current request values for store operations.
-type sessionOperationContext struct {
-	// Context supplies the active handler's cancellation and deadline.
-	context.Context
-	// state retains the loaded session independently of the request context.
-	state context.Context
-}
-
-// Value prefers active request values, falling back to the private session state.
-func (c sessionOperationContext) Value(key any) any {
-	if value := c.Context.Value(key); value != nil {
-		return value
-	}
-	return c.state.Value(key)
-}
-
-// SetDeadline changes the absolute session expiry before the response is written.
-func (s *Session) SetDeadline(expire time.Time) { s.manager.SetDeadline(s.ctx, expire) }
-
-// Flash stores a value for the next browser request, where it is available through
-// Flashed. Call it before writing; the value must be supported by the gob codec.
-func (s *Session) Flash(key string, value any) {
-	values, _ := s.manager.Get(s.ctx, "_hypercube_flash").(map[string]any)
-	if values == nil {
-		values = map[string]any{}
-	}
-	values[key] = value
-	s.manager.Put(s.ctx, "_hypercube_flash", values)
-}
-
-// Flashed returns a flash value received from the previous browser request, or
-// nil if absent. Repeated reads within this request return the same value.
-func (s *Session) Flashed(key string) any { return s.flash[key] }
+// Session stores string data through the shared session provider.
+type Session = session.Session
 
 // loadSession commits before the first final response. Unlike a middleware that
 // reports a store error then continues writing, a failed commit suppresses the
@@ -160,19 +31,17 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 		if cookie, err := r.Cookie(s.config.SessionCookie); err == nil {
 			token = cookie.Value
 		}
-		ctx, err := s.sessions.Load(r.Context(), token)
+		loaded, err := s.sessions.Load(r.Context(), token)
+		if errors.Is(err, session.ErrInvalidToken) || errors.Is(err, session.ErrNotFound) {
+			loaded, err = s.sessions.Create(r.Context())
+		}
 		if err != nil {
 			s.render(s.newContext(w, r, false), err)
 			return
 		}
-		// Keep SCS's internal context on the session, not on the request.
-		// This isolates managers initialized without SCS's private context key,
-		// including when a native handler dispatches to another web Server.
-		flashed, _ := s.sessions.Pop(ctx, "_hypercube_flash").(map[string]any)
-		session := &Session{manager: s.sessions, ctx: ctx, flash: flashed}
-		r = r.WithContext(context.WithValue(r.Context(), sessionContextKey{}, session))
+		r = r.WithContext(context.WithValue(r.Context(), sessionContextKey{}, loaded))
 		sw := &sessionWriter{
-			ResponseWriter: w, server: s, request: func() *http.Request { return r }, session: session,
+			ResponseWriter: w, server: s, request: func() *http.Request { return r }, session: loaded, cookie: true,
 			contentEncoding: append([]string(nil), w.Header().Values("Content-Encoding")...),
 		}
 		next.ServeHTTP(sw, r)
@@ -192,6 +61,8 @@ type sessionWriter struct {
 	// callbackRequest retains the last callback request for implicit persistence.
 	callbackRequest atomic.Pointer[http.Request]
 	session         *Session
+	// cookie selects browser credential delivery; API session data never sets cookies.
+	cookie bool
 	// once serializes persistence with callbacks that outlive native middleware.
 	once sync.Once
 	err  error
@@ -213,7 +84,6 @@ func (w *sessionWriter) commit() error {
 // save persists once using an immutable snapshot of the active callback request,
 // so finalization never reads a concurrently running callback's mutable Context.
 func (w *sessionWriter) save() {
-	manager := w.server.sessions
 	r := w.activeRequest.Load()
 	if r == nil {
 		r = w.callbackRequest.Load()
@@ -221,17 +91,22 @@ func (w *sessionWriter) save() {
 	if r == nil {
 		r = w.request()
 	}
-	ctx := sessionOperationContext{Context: r.Context(), state: w.session.ctx}
-	switch manager.Status(ctx) {
-	case scs.Modified:
-		var token string
-		var expiry time.Time
-		token, expiry, w.err = manager.Commit(ctx)
-		if w.err == nil {
-			manager.WriteSessionCookie(ctx, w.ResponseWriter, token, expiry)
+	if w.session.Changed() {
+		token := ""
+		if !w.session.Destroyed() {
+			token, w.err = w.session.Save(r.Context())
 		}
-	case scs.Destroyed:
-		manager.WriteSessionCookie(ctx, w.ResponseWriter, "", time.Time{})
+		if w.err == nil && w.cookie {
+			cookie := &http.Cookie{Name: w.server.config.SessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: !w.server.config.Development, SameSite: http.SameSiteLaxMode}
+			if w.session.Destroyed() {
+				cookie.MaxAge = -1
+				cookie.Expires = time.Unix(1, 0)
+			} else {
+				cookie.Expires = w.session.Deadline().UTC()
+				cookie.MaxAge = max(1, int(time.Until(cookie.Expires).Seconds()))
+			}
+			http.SetCookie(w.ResponseWriter, cookie)
+		}
 	}
 	if w.err != nil {
 		// Inner transforming writers are bypassed, but outer writers still encode
@@ -241,7 +116,7 @@ func (w *sessionWriter) save() {
 		for _, encoding := range w.contentEncoding {
 			header.Add("Content-Encoding", encoding)
 		}
-		w.server.render(w.server.newContext(w.ResponseWriter, r, false), fmt.Errorf("save session: %w", w.err))
+		w.server.render(w.server.newContext(w.ResponseWriter, r, !w.cookie), fmt.Errorf("save session: %w", w.err))
 	}
 }
 
@@ -331,4 +206,17 @@ func (w *sessionWriter) FlushError() error {
 		return err
 	}
 	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// UseSession attaches an authorized session to an API request and commits before
+// its response. Call before writing; the caller owns credential authentication.
+func (c *Context) UseSession(s *session.Session) error {
+	if s == nil || c.session != nil || c.ResponseStarted() {
+		return fmt.Errorf("cannot attach session to this request")
+	}
+	sw := &sessionWriter{ResponseWriter: c.writer.ResponseWriter, server: c.server, request: func() *http.Request { return c.Request }, session: s, contentEncoding: append([]string(nil), c.Response.Header().Values("Content-Encoding")...)}
+	c.writer.ResponseWriter = sw
+	c.session = s
+	c.bindSessionWriter(sw)
+	return nil
 }
