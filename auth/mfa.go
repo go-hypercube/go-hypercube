@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/internal/sqltime"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
@@ -94,7 +95,7 @@ func (s *Service) CompleteMFA(ctx context.Context, token, code string, recovery 
 		if e = r.DeleteChallenge(c.ID); e != nil {
 			return e
 		}
-		out, e = s.issueGrant(ctx, r, c.UserID, payload.Method, payload.Options, payload.AuthenticatedAt, s.now().UnixMilli())
+		out, e = s.issueGrant(ctx, r, c.UserID, payload.Method, payload.Options, payload.AuthenticatedAt, sqltime.Pointer(s.now()))
 		return e
 	})
 	if e == nil {
@@ -234,7 +235,7 @@ func (s *Service) ConfirmMFAEnrollment(ctx context.Context, p *Principal, token,
 			return e
 		}
 		if token != "" {
-			out.Result, e = s.issueGrant(ctx, r, userID, payload.Method, payload.Options, payload.AuthenticatedAt, s.now().UnixMilli())
+			out.Result, e = s.issueGrant(ctx, r, userID, payload.Method, payload.Options, payload.AuthenticatedAt, sqltime.Pointer(s.now()))
 		}
 		return e
 	})
@@ -305,7 +306,7 @@ func (s *Service) RequireVerified(ctx context.Context, p Principal, kind Identif
 			return e
 		}
 		for _, id := range ids {
-			if (kind == "" || id.Kind == kind) && id.VerifiedAt > 0 {
+			if (kind == "" || id.Kind == kind) && id.VerifiedAt != nil {
 				return nil
 			}
 		}

@@ -71,8 +71,9 @@ func TestSQLIntegration(t *testing.T) {
 			}
 			store, e := NewSQLStore(db, test.dialect)
 			must(t, e)
+			t.Run("repository", func(t *testing.T) { exerciseSQLRepository(t, store) })
 			clock := &testClock{}
-			clock.millis.Store(time.Now().UnixMilli())
+			clock.micros.Store(time.Now().UnixMicro())
 			messages := make(chan Message, 64)
 			options := DefaultOptions()
 			options.Phone = true

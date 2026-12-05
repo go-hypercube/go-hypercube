@@ -29,7 +29,7 @@ import (
 
 func authSite(t *testing.T, f *fixture, configure func(*Options)) (*httptest.Server, *http.Client, *app.App) {
 	t.Helper()
-	f.clock.millis.Store(time.Now().UTC().UnixMilli())
+	f.clock.micros.Store(time.Now().UTC().UnixMicro())
 	cfg, e := config.NewEnvConfigFromString("")
 	must(t, e)
 	application, e := app.New(&app.Options{Config: cfg, Database: f.db, DatabaseDialect: database.SQLite, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})

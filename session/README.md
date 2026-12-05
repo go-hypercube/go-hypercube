@@ -98,3 +98,26 @@ package exposes `Service.SessionData` to perform the required grant check.
 There is no migration from the former SCS encoding. Existing development
 sessions are discarded. The string-only API replaces `Get(key) any` with
 `Get(key) (string, bool)` and limits `Put` and `Flash` values to strings.
+
+## SQL schema and datetime conventions
+
+SQL stores select native types using `database.Dialect`: PostgreSQL uses
+`TIMESTAMPTZ(6)` and `JSONB`; MySQL uses `DATETIME(6)` and `JSON`; SQLite uses
+fixed-width UTC datetime text and JSON-validated text. Instants are normalized to
+UTC and truncated to microseconds. MySQL connections must use
+`parseTime=true&loc=UTC`, for example:
+
+```text
+hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC
+```
+
+Session keys remain case-sensitive strings, including their namespace. SQL expiry
+is authoritative: `Save` writes the same normalized deadline into the JSON record
+and expiry column; `Load` returns the expiry column's value. Values and flash data
+retain their existing encoding and behavior.
+
+Recreate an existing development `hypercube_sessions` table before calling
+`EnsureSchema` for this schema. `EnsureSchema` is repeatable setup for the new
+schema, not an upgrade of the previous integer datetime columns. Store
+construction never changes or resets tables, and schema recreation discards
+existing development sessions.

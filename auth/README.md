@@ -260,7 +260,7 @@ go test -race ./...
 make lint
 go test ./auth -run TestSQLIntegration -v \
   -postgres-dsn='postgres://hypercube:localtest@127.0.0.1:15432/hypercube_test?sslmode=disable' \
-  -mysql-dsn='hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test'
+  -mysql-dsn='hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC'
 ```
 
 Alternatively set `AUTH_TEST_POSTGRES_DSN` and `AUTH_TEST_MYSQL_DSN`.
@@ -308,3 +308,26 @@ Standalone `NewService` callers supply `Options.Sessions` if they need session
 data. Application registration supplies it automatically. See
 [shared sessions](../session/README.md) for storage selection and its consistency
 limits. The auth database remains required even with cache-only session data.
+
+## SQL schema and datetime conventions
+
+SQL stores select native types using `database.Dialect`: PostgreSQL uses
+`TIMESTAMPTZ(6)` and `JSONB`; MySQL uses `DATETIME(6)` and `JSON`; SQLite uses
+fixed-width UTC datetime text and JSON-validated text. Instants are normalized to
+UTC and truncated to microseconds. MySQL connections must use
+`parseTime=true&loc=UTC`, for example:
+
+```text
+hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC
+```
+
+Account IDs and their references use PostgreSQL `UUID`, MySQL ASCII `CHAR(36)`,
+and SQLite `TEXT`. Opaque grant IDs and credential hashes remain case-sensitive
+strings. Auth datetime fields use `time.Time`, or `*time.Time` when optional;
+SQL NULL represents missing timestamps. JSON datetime fields are RFC3339 strings,
+with existing omission rules retained. Counters and `expires_in` remain integers.
+
+The development `001_auth` migration defines this schema for fresh installations.
+Recreate existing development auth tables and reset the corresponding auth
+migration history before applying it. There is no conversion of the previous
+integer datetime schema, and store construction never changes or resets tables.

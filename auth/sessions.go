@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/internal/sqltime"
 	"github.com/go-hypercube/go-hypercube/session"
 )
 
@@ -16,8 +17,8 @@ type primaryPayload struct {
 	Method string
 	// Options preserves the authorized login settings.
 	Options LoginOptions
-	// AuthenticatedAt records primary authentication time in Unix milliseconds.
-	AuthenticatedAt int64
+	// AuthenticatedAt records primary authentication time.
+	AuthenticatedAt time.Time
 }
 
 // validLoginOptions checks that the requested guard and policy are enabled.
@@ -48,14 +49,14 @@ func (s *Service) finishPrimary(ctx context.Context, r Repository, user User, me
 		next = "enroll_mfa"
 	}
 	if next != "" {
-		token, e := s.challenge(r, next, user.ID, "", primaryPayload{method, options, s.now().UnixMilli()})
-		return Result{Challenge: token, Next: next, ExpiresAt: s.now().Add(s.options.ChallengeLifetime)}, e
+		token, e := s.challenge(r, next, user.ID, "", primaryPayload{method, options, s.now()})
+		return Result{Challenge: token, Next: next, ExpiresAt: sqltime.Pointer(s.now().Add(s.options.ChallengeLifetime))}, e
 	}
-	return s.issueGrant(ctx, r, user.ID, method, options, s.now().UnixMilli(), 0)
+	return s.issueGrant(ctx, r, user.ID, method, options, s.now(), nil)
 }
 
 // issueGrant creates the authoritative grant and optional API credentials.
-func (s *Service) issueGrant(ctx context.Context, r Repository, userID, method string, options LoginOptions, authenticatedAt, mfaAt int64) (Result, error) {
+func (s *Service) issueGrant(ctx context.Context, r Repository, userID, method string, options LoginOptions, authenticatedAt time.Time, mfaAt *time.Time) (Result, error) {
 	user, e := r.GetUser(userID)
 	if e != nil {
 		return Result{}, e
@@ -78,12 +79,12 @@ func (s *Service) issueGrant(ctx context.Context, r Repository, userID, method s
 	} else if options.Remember {
 		lifetime = s.options.RememberLifetime
 	}
-	grant := Grant{ID: id, UserID: userID, Kind: options.Guard, Method: method, CreatedAt: s.now().UnixMilli(), AuthenticatedAt: authenticatedAt, MFAAt: mfaAt, ExpiresAt: s.now().Add(lifetime).UnixMilli()}
+	grant := Grant{ID: id, UserID: userID, Kind: options.Guard, Method: method, CreatedAt: s.now(), AuthenticatedAt: authenticatedAt, MFAAt: mfaAt, ExpiresAt: sqltime.Normalize(s.now().Add(lifetime))}
 	if e = r.SaveGrant(grant); e != nil {
 		return Result{}, e
 	}
 	p := principal(grant)
-	result := Result{Principal: &p, ExpiresAt: time.UnixMilli(grant.ExpiresAt).UTC()}
+	result := Result{Principal: &p, ExpiresAt: sqltime.Pointer(grant.ExpiresAt)}
 	if options.Guard == BearerGuard {
 		result.Tokens, e = s.tokenPair(ctx, r, grant)
 	}
@@ -92,17 +93,16 @@ func (s *Service) issueGrant(ctx context.Context, r Repository, userID, method s
 
 // principal projects a grant into request authentication metadata.
 func principal(g Grant) Principal {
-	p := Principal{UserID: g.UserID, SessionID: g.ID, Method: g.Method, AuthenticatedAt: time.UnixMilli(g.AuthenticatedAt).UTC()}
-	if g.MFAAt != 0 {
-		p.MFAVerifiedAt = time.UnixMilli(g.MFAAt).UTC()
-	}
-	return p
+	return Principal{UserID: g.UserID, SessionID: g.ID, Method: g.Method, AuthenticatedAt: g.AuthenticatedAt, MFAVerifiedAt: g.MFAAt}
 }
 
 // tokenPair issues an access credential and an opaque single-use refresh credential.
 func (s *Service) tokenPair(ctx context.Context, r Repository, grant Grant) (*TokenPair, error) {
-	expiry := min(s.now().Add(s.options.AccessLifetime).UnixMilli(), grant.ExpiresAt)
-	access, e := s.options.AccessTokens.Generate(ctx, time.UnixMilli(expiry))
+	expiry := sqltime.Normalize(s.now().Add(s.options.AccessLifetime))
+	if grant.ExpiresAt.Before(expiry) {
+		expiry = grant.ExpiresAt
+	}
+	access, e := s.options.AccessTokens.Generate(ctx, expiry)
 	if e != nil {
 		return nil, e
 	}
@@ -122,7 +122,7 @@ func (s *Service) tokenPair(ctx context.Context, r Repository, grant Grant) (*To
 	if e = r.SaveToken(Token{ID: digest(refresh), GrantID: grant.ID, Kind: "refresh", ExpiresAt: grant.ExpiresAt}); e != nil {
 		return nil, e
 	}
-	return &TokenPair{access, refresh, "Bearer", (expiry - s.now().UnixMilli()) / 1000}, nil
+	return &TokenPair{access, refresh, "Bearer", int64(expiry.Sub(s.now()) / time.Second)}, nil
 }
 
 // activeGrant checks expiry, revocation, account status, and current MFA policy.
@@ -134,7 +134,7 @@ func (s *Service) activeGrant(ctx context.Context, r Repository, id string) (Gra
 	if e != nil {
 		return g, e
 	}
-	if g.RevokedAt != 0 || g.ExpiresAt <= s.now().UnixMilli() {
+	if g.RevokedAt != nil || !g.ExpiresAt.After(s.now()) {
 		return g, ErrUnauthenticated
 	}
 	user, e := r.GetUser(g.UserID)
@@ -153,7 +153,7 @@ func (s *Service) activeGrant(ctx context.Context, r Repository, id string) (Gra
 		return g, err
 	}
 	required = required || err == nil && factor.Confirmed
-	if required && g.MFAAt == 0 {
+	if required && g.MFAAt == nil {
 		return g, ErrUnauthenticated
 	}
 	return g, nil
@@ -193,7 +193,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, value string) (Principa
 		if e != nil {
 			return e
 		}
-		if t.Kind != "access" || t.ExpiresAt <= s.now().UnixMilli() || t.UsedAt != 0 {
+		if t.Kind != "access" || !t.ExpiresAt.After(s.now()) || t.UsedAt != nil {
 			return ErrUnauthenticated
 		}
 		g, e := s.activeGrant(ctx, r, t.GrantID)
@@ -223,7 +223,7 @@ func (s *Service) Refresh(ctx context.Context, value string) (TokenPair, error) 
 		if e != nil {
 			return e
 		}
-		if t.Kind != "refresh" || t.ExpiresAt <= s.now().UnixMilli() {
+		if t.Kind != "refresh" || !t.ExpiresAt.After(s.now()) {
 			return ErrUnauthenticated
 		}
 		g, e := s.activeGrant(ctx, r, t.GrantID)
@@ -233,14 +233,14 @@ func (s *Service) Refresh(ctx context.Context, value string) (TokenPair, error) 
 		if g.Kind != BearerGuard {
 			return ErrUnauthenticated
 		}
-		if t.UsedAt != 0 {
-			g.RevokedAt = s.now().UnixMilli()
+		if t.UsedAt != nil {
+			g.RevokedAt = sqltime.Pointer(s.now())
 			if e = r.SaveGrant(g); e != nil {
 				return e
 			}
 			return ErrUnauthenticated
 		}
-		t.UsedAt = s.now().UnixMilli()
+		t.UsedAt = sqltime.Pointer(s.now())
 		if e = r.SaveToken(t); e != nil {
 			return e
 		}
@@ -270,7 +270,7 @@ func (s *Service) Sessions(ctx context.Context, p Principal) ([]Grant, error) {
 		}
 		out = []Grant{}
 		for _, v := range all {
-			if v.RevokedAt == 0 && v.ExpiresAt > s.now().UnixMilli() {
+			if v.RevokedAt == nil && v.ExpiresAt.After(s.now()) {
 				out = append(out, v)
 			}
 		}
@@ -304,7 +304,7 @@ func (s *Service) RevokeSession(ctx context.Context, p Principal, id string) err
 		if target.UserID != current.UserID {
 			return ErrNotFound
 		}
-		target.RevokedAt = s.now().UnixMilli()
+		target.RevokedAt = sqltime.Pointer(s.now())
 		return r.SaveGrant(target)
 	})
 	if err == nil {
@@ -320,8 +320,8 @@ func (s *Service) revokeAll(r Repository, userID string) error {
 		return e
 	}
 	for _, g := range grants {
-		if g.RevokedAt == 0 {
-			g.RevokedAt = s.now().UnixMilli()
+		if g.RevokedAt == nil {
+			g.RevokedAt = sqltime.Pointer(s.now())
 			if e = r.SaveGrant(g); e != nil {
 				return e
 			}
@@ -379,14 +379,14 @@ func (s *Service) recent(ctx context.Context, r Repository, p Principal) (Grant,
 	if g.UserID != p.UserID {
 		return g, ErrForbidden
 	}
-	if g.AuthenticatedAt <= s.now().Add(-s.options.RecentLifetime).UnixMilli() {
+	if !g.AuthenticatedAt.After(sqltime.Normalize(s.now().Add(-s.options.RecentLifetime))) {
 		return g, ErrForbidden
 	}
 	f, e := r.GetFactor(g.UserID)
 	if e != nil && !errors.Is(e, ErrNotFound) {
 		return g, e
 	}
-	if e == nil && f.Confirmed && g.MFAAt <= s.now().Add(-s.options.RecentLifetime).UnixMilli() {
+	if e == nil && f.Confirmed && (g.MFAAt == nil || !g.MFAAt.After(sqltime.Normalize(s.now().Add(-s.options.RecentLifetime)))) {
 		return g, ErrForbidden
 	}
 	return g, nil
@@ -445,9 +445,9 @@ func (s *Service) ConfirmPassword(ctx context.Context, p Principal, password, co
 			if e = s.verifyFactor(r, &f, code, false); e != nil {
 				return e
 			}
-			g.MFAAt = s.now().UnixMilli()
+			g.MFAAt = sqltime.Pointer(s.now())
 		}
-		g.AuthenticatedAt = s.now().UnixMilli()
+		g.AuthenticatedAt = s.now()
 		if e = r.SaveGrant(g); e != nil {
 			return e
 		}
@@ -481,7 +481,7 @@ func (s *Service) ChangePassword(ctx context.Context, p Principal, password stri
 		if len(ids) == 0 {
 			return ErrForbidden
 		}
-		if e = r.SavePassword(Password{g.UserID, hash, s.now().UnixMilli()}); e != nil {
+		if e = r.SavePassword(Password{g.UserID, hash, s.now()}); e != nil {
 			return e
 		}
 		return s.revokeAll(r, g.UserID)
@@ -579,7 +579,7 @@ func (s *Service) CompleteIdentifierChange(ctx context.Context, p Principal, tok
 				return ErrForbidden
 			}
 		}
-		if e = r.SaveIdentifier(Identifier{id, g.UserID, payload.Kind, payload.Value, s.now().UnixMilli()}); e != nil {
+		if e = r.SaveIdentifier(Identifier{id, g.UserID, payload.Kind, payload.Value, sqltime.Pointer(s.now())}); e != nil {
 			return e
 		}
 		if payload.OldID != "" {
@@ -671,7 +671,7 @@ func (s *Service) SessionData(ctx context.Context, p Principal) (*session.Sessio
 		if g.UserID != p.UserID {
 			return ErrForbidden
 		}
-		expiry = time.UnixMilli(g.ExpiresAt)
+		expiry = g.ExpiresAt
 		return nil
 	})
 	if err != nil {

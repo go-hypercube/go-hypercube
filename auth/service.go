@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/internal/sqltime"
 	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/google/uuid"
 )
@@ -71,8 +72,8 @@ func cloneOptions(o Options) Options {
 	return o
 }
 
-// now returns the configured clock in UTC.
-func (s *Service) now() time.Time { return s.options.Clock().UTC() }
+// now returns the configured clock in UTC at database timestamp precision.
+func (s *Service) now() time.Time { return sqltime.Normalize(s.options.Clock()) }
 
 // event emits an authentication event through the configured hook.
 func (s *Service) event(ctx context.Context, name, userID, sessionID, method string) {
@@ -149,14 +150,14 @@ func (s *Service) verifyPassword(ctx context.Context, password, hash string) (bo
 
 // limit increments a shared rate bucket and rejects excess attempts.
 func (s *Service) limit(r Repository, key string, limit int, ttl time.Duration) error {
-	now := s.now().UnixMilli()
+	now := s.now()
 	id := digest(key)
 	bucket, e := r.GetRate(id)
 	if e != nil && !errors.Is(e, ErrNotFound) {
 		return e
 	}
-	if errors.Is(e, ErrNotFound) || bucket.ExpiresAt <= now {
-		bucket = RateBucket{ID: id, ExpiresAt: now + ttl.Milliseconds()}
+	if errors.Is(e, ErrNotFound) || !bucket.ExpiresAt.After(now) {
+		bucket = RateBucket{ID: id, ExpiresAt: sqltime.Normalize(now.Add(ttl))}
 	}
 	if bucket.Count >= limit {
 		return ErrRateLimited
@@ -183,7 +184,7 @@ func (s *Service) challenge(r Repository, purpose, userID, proof string, payload
 	if e != nil {
 		return "", e
 	}
-	c := Challenge{ID: digest(token), Purpose: purpose, UserID: userID, Payload: string(b), ExpiresAt: s.now().Add(s.options.ChallengeLifetime).UnixMilli()}
+	c := Challenge{ID: digest(token), Purpose: purpose, UserID: userID, Payload: string(b), ExpiresAt: sqltime.Normalize(s.now().Add(s.options.ChallengeLifetime))}
 	if proof != "" {
 		c.SecretHash = s.proof(c.ID + ":" + proof)
 	}
@@ -199,7 +200,7 @@ func (s *Service) readChallenge(r Repository, token, purpose string) (Challenge,
 	if e != nil {
 		return c, e
 	}
-	if c.Purpose != purpose || c.ExpiresAt <= s.now().UnixMilli() || c.Attempts >= s.options.ChallengeAttempts {
+	if c.Purpose != purpose || !c.ExpiresAt.After(s.now()) || c.Attempts >= s.options.ChallengeAttempts {
 		return c, ErrInvalidChallenge
 	}
 	return c, nil
@@ -367,10 +368,10 @@ func (s *Service) CompleteRegistration(ctx context.Context, token, code, passwor
 		if e = r.SaveUser(user); e != nil {
 			return e
 		}
-		if e = r.SaveIdentifier(Identifier{identifierID(payload.Kind, payload.Value), user.ID, payload.Kind, payload.Value, now.UnixMilli()}); e != nil {
+		if e = r.SaveIdentifier(Identifier{identifierID(payload.Kind, payload.Value), user.ID, payload.Kind, payload.Value, sqltime.Pointer(now)}); e != nil {
 			return e
 		}
-		if e = r.SavePassword(Password{user.ID, hash, now.UnixMilli()}); e != nil {
+		if e = r.SavePassword(Password{user.ID, hash, now}); e != nil {
 			return e
 		}
 		if e = r.DeleteChallenge(c.ID); e != nil {
@@ -618,7 +619,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, code, password strin
 		if _, e = r.GetPassword(user.ID); e != nil {
 			return e
 		}
-		if e = r.SavePassword(Password{user.ID, hash, s.now().UnixMilli()}); e != nil {
+		if e = r.SavePassword(Password{user.ID, hash, s.now()}); e != nil {
 			return e
 		}
 		if e = s.revokeAll(r, user.ID); e != nil {

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/database"
-	"github.com/go-hypercube/go-hypercube/migration"
+	"github.com/go-hypercube/go-hypercube/internal/sqltime"
 )
 
 // SQLStore persists auth records using serializable SQL transactions.
@@ -81,11 +81,11 @@ func (s *SQLStore) Cleanup(ctx context.Context, now time.Time) error {
 		// Used refresh tokens remain until their family's absolute expiry, so reuse
 		// remains detectable even after subsequent rotations.
 		for _, table := range []string{"tokens", "challenges", "rates"} {
-			if _, e := q.exec("DELETE FROM auth_"+table+" WHERE expires_at <= ?", now.UnixMilli()); e != nil {
+			if _, e := q.exec("DELETE FROM auth_"+table+" WHERE expires_at <= "+q.dialect.Placeholder(1), sqltime.Value(q.dialect, now)); e != nil {
 				return e
 			}
 		}
-		_, e := q.exec("DELETE FROM auth_grants WHERE expires_at <= ?", now.UnixMilli())
+		_, e := q.exec("DELETE FROM auth_grants WHERE expires_at <= "+q.dialect.Placeholder(1), sqltime.Value(q.dialect, now))
 		return e
 	})
 }
@@ -100,48 +100,34 @@ type sqlRepository struct {
 	dialect database.Dialect
 }
 
-// query converts query placeholders for the configured dialect.
-func (r *sqlRepository) query(q string) string {
-	if r.dialect != database.Postgres {
-		return q
-	}
-	n := 0
-	return replacePlaceholders(q, &n)
-}
-
-// replacePlaceholders numbers question-mark placeholders for PostgreSQL.
-func replacePlaceholders(q string, n *int) string {
-	var b strings.Builder
-	for _, c := range q {
-		if c == '?' {
-			*n = *n + 1
-			fmt.Fprintf(&b, "$%d", *n)
-		} else {
-			b.WriteRune(c)
-		}
-	}
-	return b.String()
-}
-
 // exec executes a statement using the transaction context.
 func (r *sqlRepository) exec(q string, args ...any) (sql.Result, error) {
-	return r.tx.ExecContext(r.ctx, r.query(q), args...)
+	return r.tx.ExecContext(r.ctx, q, args...)
 }
 
 // upsert inserts or replaces a record using dialect-specific syntax.
 func (r *sqlRepository) upsert(table string, columns []string, values ...any) error {
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",")
-	q := "INSERT INTO auth_" + table + " (" + strings.Join(columns, ",") + ") VALUES (" + placeholders + ")"
+	placeholders := make([]string, len(columns))
+	for i := range columns {
+		placeholders[i] = r.dialect.Placeholder(i + 1)
+		switch v := values[i].(type) {
+		case time.Time:
+			values[i] = sqltime.Value(r.dialect, v)
+		case *time.Time:
+			values[i] = sqltime.OptionalValue(r.dialect, v)
+		}
+	}
+	q := "INSERT INTO auth_" + table + " (" + strings.Join(columns, ",") + ") VALUES (" + strings.Join(placeholders, ",") + ")"
 	var assignments []string
 	for _, col := range columns[1:] {
 		if r.dialect == database.MySQL {
-			assignments = append(assignments, col+"=VALUES("+col+")")
+			assignments = append(assignments, col+"=incoming."+col)
 		} else {
 			assignments = append(assignments, col+"=excluded."+col)
 		}
 	}
 	if r.dialect == database.MySQL {
-		q += " ON DUPLICATE KEY UPDATE "
+		q += " AS incoming ON DUPLICATE KEY UPDATE "
 	} else {
 		q += " ON CONFLICT (id) DO UPDATE SET "
 	}
@@ -161,31 +147,19 @@ func notFound(err error) error {
 // GetUser loads the account by its record ID.
 func (r *sqlRepository) GetUser(id string) (User, error) {
 	var v User
-	var created, updated int64
-	var disabled sql.NullInt64
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,created_at,updated_at,disabled_at FROM auth_users WHERE id=?"), id).Scan(&v.ID, &created, &updated, &disabled)
-	v.CreatedAt = time.UnixMilli(created).UTC()
-	v.UpdatedAt = time.UnixMilli(updated).UTC()
-	if disabled.Valid {
-		t := time.UnixMilli(disabled.Int64).UTC()
-		v.DisabledAt = &t
-	}
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,created_at,updated_at,disabled_at FROM auth_users WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, sqltime.Scan(&v.CreatedAt), sqltime.Scan(&v.UpdatedAt), sqltime.ScanOptional(&v.DisabledAt))
 	return v, notFound(err)
 }
 
 // SaveUser persists the account within the transaction.
 func (r *sqlRepository) SaveUser(v User) error {
-	var disabled any
-	if v.DisabledAt != nil {
-		disabled = v.DisabledAt.UnixMilli()
-	}
-	return r.upsert("users", []string{"id", "created_at", "updated_at", "disabled_at"}, v.ID, v.CreatedAt.UnixMilli(), v.UpdatedAt.UnixMilli(), disabled)
+	return r.upsert("users", []string{"id", "created_at", "updated_at", "disabled_at"}, v.ID, v.CreatedAt, v.UpdatedAt, v.DisabledAt)
 }
 
 // GetIdentifier loads the login identifier by its record ID.
 func (r *sqlRepository) GetIdentifier(id string) (Identifier, error) {
 	var v Identifier
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,user_id,kind,value,verified_at FROM auth_identifiers WHERE id=?"), id).Scan(&v.ID, &v.UserID, &v.Kind, &v.Value, &v.VerifiedAt)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,user_id,kind,value,verified_at FROM auth_identifiers WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.UserID, &v.Kind, &v.Value, sqltime.ScanOptional(&v.VerifiedAt))
 	return v, notFound(err)
 }
 
@@ -196,7 +170,7 @@ func (r *sqlRepository) SaveIdentifier(v Identifier) error {
 
 // Identifiers lists the account's login identifiers.
 func (r *sqlRepository) Identifiers(userID string) ([]Identifier, error) {
-	rows, e := r.tx.QueryContext(r.ctx, r.query("SELECT id,user_id,kind,value,verified_at FROM auth_identifiers WHERE user_id=? ORDER BY id"), userID)
+	rows, e := r.tx.QueryContext(r.ctx, "SELECT id,user_id,kind,value,verified_at FROM auth_identifiers WHERE user_id="+r.dialect.Placeholder(1)+" ORDER BY id", userID)
 	if e != nil {
 		return nil, e
 	}
@@ -204,7 +178,7 @@ func (r *sqlRepository) Identifiers(userID string) ([]Identifier, error) {
 	out := []Identifier{}
 	for rows.Next() {
 		var v Identifier
-		if e = rows.Scan(&v.ID, &v.UserID, &v.Kind, &v.Value, &v.VerifiedAt); e != nil {
+		if e = rows.Scan(&v.ID, &v.UserID, &v.Kind, &v.Value, sqltime.ScanOptional(&v.VerifiedAt)); e != nil {
 			return nil, e
 		}
 		out = append(out, v)
@@ -214,14 +188,14 @@ func (r *sqlRepository) Identifiers(userID string) ([]Identifier, error) {
 
 // DeleteIdentifier removes the login identifier by its record ID.
 func (r *sqlRepository) DeleteIdentifier(id string) error {
-	_, e := r.exec("DELETE FROM auth_identifiers WHERE id=?", id)
+	_, e := r.exec("DELETE FROM auth_identifiers WHERE id="+r.dialect.Placeholder(1), id)
 	return e
 }
 
 // GetPassword loads the password hash by its record ID.
 func (r *sqlRepository) GetPassword(id string) (Password, error) {
 	var v Password
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,hash,updated_at FROM auth_passwords WHERE id=?"), id).Scan(&v.ID, &v.Hash, &v.UpdatedAt)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,hash,updated_at FROM auth_passwords WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.Hash, sqltime.Scan(&v.UpdatedAt))
 	return v, notFound(err)
 }
 
@@ -233,7 +207,7 @@ func (r *sqlRepository) SavePassword(v Password) error {
 // GetExternal loads the external provider binding by its record ID.
 func (r *sqlRepository) GetExternal(id string) (ExternalAccount, error) {
 	var v ExternalAccount
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,user_id,provider,issuer,subject FROM auth_external_accounts WHERE id=?"), id).Scan(&v.ID, &v.UserID, &v.Provider, &v.Issuer, &v.Subject)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,user_id,provider,issuer,subject FROM auth_external_accounts WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.UserID, &v.Provider, &v.Issuer, &v.Subject)
 	return v, notFound(err)
 }
 
@@ -244,7 +218,7 @@ func (r *sqlRepository) SaveExternal(v ExternalAccount) error {
 
 // Externals lists the account's external provider bindings.
 func (r *sqlRepository) Externals(userID string) ([]ExternalAccount, error) {
-	rows, e := r.tx.QueryContext(r.ctx, r.query("SELECT id,user_id,provider,issuer,subject FROM auth_external_accounts WHERE user_id=? ORDER BY id"), userID)
+	rows, e := r.tx.QueryContext(r.ctx, "SELECT id,user_id,provider,issuer,subject FROM auth_external_accounts WHERE user_id="+r.dialect.Placeholder(1)+" ORDER BY id", userID)
 	if e != nil {
 		return nil, e
 	}
@@ -262,14 +236,14 @@ func (r *sqlRepository) Externals(userID string) ([]ExternalAccount, error) {
 
 // DeleteExternal removes the external provider binding by its record ID.
 func (r *sqlRepository) DeleteExternal(id string) error {
-	_, e := r.exec("DELETE FROM auth_external_accounts WHERE id=?", id)
+	_, e := r.exec("DELETE FROM auth_external_accounts WHERE id="+r.dialect.Placeholder(1), id)
 	return e
 }
 
 // GetFactor loads the TOTP factor by its record ID.
 func (r *sqlRepository) GetFactor(id string) (Factor, error) {
 	var v Factor
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,secret,confirmed,last_step FROM auth_factors WHERE id=?"), id).Scan(&v.ID, &v.Secret, &v.Confirmed, &v.LastStep)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,secret,confirmed,last_step FROM auth_factors WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.Secret, &v.Confirmed, &v.LastStep)
 	return v, notFound(err)
 }
 
@@ -280,14 +254,14 @@ func (r *sqlRepository) SaveFactor(v Factor) error {
 
 // DeleteFactor removes the TOTP factor by its record ID.
 func (r *sqlRepository) DeleteFactor(id string) error {
-	_, e := r.exec("DELETE FROM auth_factors WHERE id=?", id)
+	_, e := r.exec("DELETE FROM auth_factors WHERE id="+r.dialect.Placeholder(1), id)
 	return e
 }
 
 // GetRecovery loads the recovery-code digest by its record ID.
 func (r *sqlRepository) GetRecovery(id string) (RecoveryCode, error) {
 	var v RecoveryCode
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,user_id FROM auth_recovery_codes WHERE id=?"), id).Scan(&v.ID, &v.UserID)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,user_id FROM auth_recovery_codes WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.UserID)
 	return v, notFound(err)
 }
 
@@ -298,14 +272,14 @@ func (r *sqlRepository) SaveRecovery(v RecoveryCode) error {
 
 // DeleteRecovery removes the recovery-code digest by its record ID.
 func (r *sqlRepository) DeleteRecovery(id string) error {
-	_, e := r.exec("DELETE FROM auth_recovery_codes WHERE id=?", id)
+	_, e := r.exec("DELETE FROM auth_recovery_codes WHERE id="+r.dialect.Placeholder(1), id)
 	return e
 }
 
 // GetGrant loads the authentication grant by its record ID.
 func (r *sqlRepository) GetGrant(id string) (Grant, error) {
 	var v Grant
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,user_id,kind,method,created_at,authenticated_at,mfa_at,expires_at,revoked_at FROM auth_grants WHERE id=?"), id).Scan(&v.ID, &v.UserID, &v.Kind, &v.Method, &v.CreatedAt, &v.AuthenticatedAt, &v.MFAAt, &v.ExpiresAt, &v.RevokedAt)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,user_id,kind,method,created_at,authenticated_at,mfa_at,expires_at,revoked_at FROM auth_grants WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.UserID, &v.Kind, &v.Method, sqltime.Scan(&v.CreatedAt), sqltime.Scan(&v.AuthenticatedAt), sqltime.ScanOptional(&v.MFAAt), sqltime.Scan(&v.ExpiresAt), sqltime.ScanOptional(&v.RevokedAt))
 	return v, notFound(err)
 }
 
@@ -316,7 +290,7 @@ func (r *sqlRepository) SaveGrant(v Grant) error {
 
 // Grants lists the account's authentication grants.
 func (r *sqlRepository) Grants(userID string) ([]Grant, error) {
-	rows, e := r.tx.QueryContext(r.ctx, r.query("SELECT id,user_id,kind,method,created_at,authenticated_at,mfa_at,expires_at,revoked_at FROM auth_grants WHERE user_id=? ORDER BY id"), userID)
+	rows, e := r.tx.QueryContext(r.ctx, "SELECT id,user_id,kind,method,created_at,authenticated_at,mfa_at,expires_at,revoked_at FROM auth_grants WHERE user_id="+r.dialect.Placeholder(1)+" ORDER BY id", userID)
 	if e != nil {
 		return nil, e
 	}
@@ -324,7 +298,7 @@ func (r *sqlRepository) Grants(userID string) ([]Grant, error) {
 	out := []Grant{}
 	for rows.Next() {
 		var v Grant
-		if e = rows.Scan(&v.ID, &v.UserID, &v.Kind, &v.Method, &v.CreatedAt, &v.AuthenticatedAt, &v.MFAAt, &v.ExpiresAt, &v.RevokedAt); e != nil {
+		if e = rows.Scan(&v.ID, &v.UserID, &v.Kind, &v.Method, sqltime.Scan(&v.CreatedAt), sqltime.Scan(&v.AuthenticatedAt), sqltime.ScanOptional(&v.MFAAt), sqltime.Scan(&v.ExpiresAt), sqltime.ScanOptional(&v.RevokedAt)); e != nil {
 			return nil, e
 		}
 		out = append(out, v)
@@ -335,7 +309,7 @@ func (r *sqlRepository) Grants(userID string) ([]Grant, error) {
 // GetToken loads the token digest by its record ID.
 func (r *sqlRepository) GetToken(id string) (Token, error) {
 	var v Token
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,grant_id,kind,expires_at,used_at FROM auth_tokens WHERE id=?"), id).Scan(&v.ID, &v.GrantID, &v.Kind, &v.ExpiresAt, &v.UsedAt)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,grant_id,kind,expires_at,used_at FROM auth_tokens WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.GrantID, &v.Kind, sqltime.Scan(&v.ExpiresAt), sqltime.ScanOptional(&v.UsedAt))
 	return v, notFound(err)
 }
 
@@ -347,25 +321,27 @@ func (r *sqlRepository) SaveToken(v Token) error {
 // GetChallenge loads the authentication challenge by its record ID.
 func (r *sqlRepository) GetChallenge(id string) (Challenge, error) {
 	var v Challenge
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,purpose,user_id,secret_hash,payload,expires_at,attempts FROM auth_challenges WHERE id=?"), id).Scan(&v.ID, &v.Purpose, &v.UserID, &v.SecretHash, &v.Payload, &v.ExpiresAt, &v.Attempts)
+	var userID sql.NullString
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,purpose,user_id,secret_hash,payload,expires_at,attempts FROM auth_challenges WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.Purpose, &userID, &v.SecretHash, &v.Payload, sqltime.Scan(&v.ExpiresAt), &v.Attempts)
+	v.UserID = userID.String
 	return v, notFound(err)
 }
 
 // SaveChallenge persists the authentication challenge within the transaction.
 func (r *sqlRepository) SaveChallenge(v Challenge) error {
-	return r.upsert("challenges", []string{"id", "purpose", "user_id", "secret_hash", "payload", "expires_at", "attempts"}, v.ID, v.Purpose, v.UserID, v.SecretHash, v.Payload, v.ExpiresAt, v.Attempts)
+	return r.upsert("challenges", []string{"id", "purpose", "user_id", "secret_hash", "payload", "expires_at", "attempts"}, v.ID, v.Purpose, sql.NullString{String: v.UserID, Valid: v.UserID != ""}, v.SecretHash, v.Payload, v.ExpiresAt, v.Attempts)
 }
 
 // DeleteChallenge removes the authentication challenge by its record ID.
 func (r *sqlRepository) DeleteChallenge(id string) error {
-	_, e := r.exec("DELETE FROM auth_challenges WHERE id=?", id)
+	_, e := r.exec("DELETE FROM auth_challenges WHERE id="+r.dialect.Placeholder(1), id)
 	return e
 }
 
 // GetRate loads the rate bucket by its record ID.
 func (r *sqlRepository) GetRate(id string) (RateBucket, error) {
 	var v RateBucket
-	err := r.tx.QueryRowContext(r.ctx, r.query("SELECT id,attempt_count,expires_at FROM auth_rates WHERE id=?"), id).Scan(&v.ID, &v.Count, &v.ExpiresAt)
+	err := r.tx.QueryRowContext(r.ctx, "SELECT id,attempt_count,expires_at FROM auth_rates WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.Count, sqltime.Scan(&v.ExpiresAt))
 	return v, notFound(err)
 }
 
@@ -376,49 +352,12 @@ func (r *sqlRepository) SaveRate(v RateBucket) error {
 
 // DeleteRecoveries removes all recovery codes owned by an account.
 func (r *sqlRepository) DeleteRecoveries(userID string) error {
-	_, e := r.exec("DELETE FROM auth_recovery_codes WHERE user_id=?", userID)
+	_, e := r.exec("DELETE FROM auth_recovery_codes WHERE user_id="+r.dialect.Placeholder(1), userID)
 	return e
 }
 
 // DeleteChallenges removes all pending challenges owned by an account.
 func (r *sqlRepository) DeleteChallenges(userID string) error {
-	_, e := r.exec("DELETE FROM auth_challenges WHERE user_id=?", userID)
+	_, e := r.exec("DELETE FROM auth_challenges WHERE user_id="+r.dialect.Placeholder(1), userID)
 	return e
-}
-
-// Migrations always returns the same schema regardless of feature flags.
-func Migrations(d database.Dialect) ([]*migration.Migration, error) {
-	if e := d.Validate(); e != nil {
-		return nil, e
-	}
-	up := []string{
-		"CREATE TABLE auth_users (id VARCHAR(36) PRIMARY KEY, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, disabled_at BIGINT NULL)",
-		"CREATE TABLE auth_identifiers (id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, kind VARCHAR(16) NOT NULL, value VARCHAR(320) NOT NULL, verified_at BIGINT NOT NULL, FOREIGN KEY (user_id) REFERENCES auth_users(id))",
-		"CREATE INDEX auth_identifiers_user_idx ON auth_identifiers (user_id)",
-		"CREATE TABLE auth_passwords (id VARCHAR(36) PRIMARY KEY, hash TEXT NOT NULL, updated_at BIGINT NOT NULL, FOREIGN KEY (id) REFERENCES auth_users(id))",
-		"CREATE TABLE auth_external_accounts (id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, provider VARCHAR(128) NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, FOREIGN KEY (user_id) REFERENCES auth_users(id))",
-		"CREATE INDEX auth_external_accounts_user_idx ON auth_external_accounts (user_id)",
-		"CREATE TABLE auth_factors (id VARCHAR(36) PRIMARY KEY, secret TEXT NOT NULL, confirmed BOOLEAN NOT NULL, last_step BIGINT NOT NULL, FOREIGN KEY (id) REFERENCES auth_users(id))",
-		"CREATE TABLE auth_recovery_codes (id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, FOREIGN KEY (user_id) REFERENCES auth_users(id))",
-		"CREATE INDEX auth_recovery_codes_user_idx ON auth_recovery_codes (user_id)",
-		"CREATE TABLE auth_grants (id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, kind VARCHAR(16) NOT NULL, method VARCHAR(128) NOT NULL, created_at BIGINT NOT NULL, authenticated_at BIGINT NOT NULL, mfa_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, revoked_at BIGINT NOT NULL, FOREIGN KEY (user_id) REFERENCES auth_users(id))",
-		"CREATE INDEX auth_grants_user_idx ON auth_grants (user_id)",
-		"CREATE INDEX auth_grants_expiry_idx ON auth_grants (expires_at)",
-		"CREATE TABLE auth_tokens (id VARCHAR(64) PRIMARY KEY, grant_id VARCHAR(64) NOT NULL, kind VARCHAR(16) NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT NOT NULL, FOREIGN KEY (grant_id) REFERENCES auth_grants(id))",
-		"CREATE INDEX auth_tokens_expiry_idx ON auth_tokens (expires_at)",
-		"CREATE TABLE auth_challenges (id VARCHAR(64) PRIMARY KEY, purpose VARCHAR(32) NOT NULL, user_id VARCHAR(36) NOT NULL, secret_hash VARCHAR(128) NOT NULL, payload TEXT NOT NULL, expires_at BIGINT NOT NULL, attempts INTEGER NOT NULL)",
-		"CREATE INDEX auth_challenges_user_idx ON auth_challenges (user_id)",
-		"CREATE INDEX auth_challenges_expiry_idx ON auth_challenges (expires_at)",
-		"CREATE TABLE auth_rates (id VARCHAR(64) PRIMARY KEY, attempt_count INTEGER NOT NULL, expires_at BIGINT NOT NULL)",
-		"CREATE INDEX auth_rates_expiry_idx ON auth_rates (expires_at)",
-	}
-	if d == database.MySQL {
-		for i, statement := range up {
-			if strings.HasPrefix(statement, "CREATE TABLE ") {
-				up[i] += " ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
-			}
-		}
-	}
-	down := []string{"DROP TABLE auth_rates", "DROP TABLE auth_challenges", "DROP TABLE auth_tokens", "DROP TABLE auth_grants", "DROP TABLE auth_recovery_codes", "DROP TABLE auth_factors", "DROP TABLE auth_external_accounts", "DROP TABLE auth_passwords", "DROP TABLE auth_identifiers", "DROP TABLE auth_users"}
-	return []*migration.Migration{{MigrationName: "001_auth", Up: up, Down: down}}, nil
 }

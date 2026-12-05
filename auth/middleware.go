@@ -116,7 +116,7 @@ func RequireVerified(kind IdentifierKind) web.Middleware {
 // RequireMFA requires a previously loaded principal with completed MFA.
 func RequireMFA() web.Middleware {
 	return requirement(func(_ *web.Context, _ *Service, p Principal) error {
-		if p.MFAVerifiedAt.IsZero() {
+		if p.MFAVerifiedAt == nil {
 			return ErrForbidden
 		}
 		return nil

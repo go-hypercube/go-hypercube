@@ -24,10 +24,10 @@ func (fastHasher) Hash(_ context.Context, p string) (string, error)    { return 
 func (fastHasher) Verify(_ context.Context, p, h string) (bool, error) { return digest(p) == h, nil }
 func (fastHasher) NeedsRehash(string) bool                             { return false }
 
-type testClock struct{ millis atomic.Int64 }
+type testClock struct{ micros atomic.Int64 }
 
-func (c *testClock) Now() time.Time          { return time.UnixMilli(c.millis.Load()).UTC() }
-func (c *testClock) Advance(d time.Duration) { c.millis.Add(d.Milliseconds()) }
+func (c *testClock) Now() time.Time          { return time.UnixMicro(c.micros.Load()).UTC() }
+func (c *testClock) Advance(d time.Duration) { c.micros.Add(d.Microseconds()) }
 
 type fixture struct {
 	s        *Service
@@ -55,7 +55,7 @@ func newFixture(t *testing.T, configure func(*Options)) *fixture {
 		}
 	}
 	clock := &testClock{}
-	clock.millis.Store(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).UnixMilli())
+	clock.micros.Store(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).UnixMicro())
 	messages := make(chan Message, 128)
 	o := DefaultOptions()
 	o.Phone = true
@@ -321,7 +321,7 @@ func TestRequiredMFAEnrollmentAndReplay(t *testing.T) {
 	must(t, e)
 	complete, e := f.s.ConfirmMFAEnrollment(f.ctx, nil, pending.Challenge, code)
 	must(t, e)
-	if complete.Tokens == nil || complete.Principal.MFAVerifiedAt.IsZero() {
+	if complete.Tokens == nil || complete.Principal.MFAVerifiedAt == nil {
 		t.Fatal("missing MFA completion")
 	}
 	checkError(t, f.s.DisableMFA(f.ctx, *complete.Principal), ErrForbidden)

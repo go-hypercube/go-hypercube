@@ -79,16 +79,16 @@ type Identifier struct {
 	Kind IdentifierKind `json:"kind"`
 	// Value is the normalized email address or E.164 phone number.
 	Value string `json:"value"`
-	// VerifiedAt records verification time in Unix milliseconds.
-	VerifiedAt int64 `json:"verified_at"`
+	// VerifiedAt records verification time, or is nil while unverified.
+	VerifiedAt *time.Time `json:"verified_at"`
 }
 
 // Password stores an account's password hash.
 type Password struct {
 	// ID identifies the account; Hash contains the encoded password hash.
 	ID, Hash string
-	// UpdatedAt records password change time in Unix milliseconds.
-	UpdatedAt int64
+	// UpdatedAt records password change time.
+	UpdatedAt time.Time
 }
 
 // ExternalAccount binds a verified provider identity to an account.
@@ -123,32 +123,34 @@ type Grant struct {
 	Kind Guard `json:"kind"`
 	// Method records how primary authentication succeeded.
 	Method string `json:"method"`
-	// CreatedAt records creation time in Unix milliseconds.
-	CreatedAt int64 `json:"created_at"`
-	// AuthenticatedAt records the last primary authentication time in Unix milliseconds.
-	AuthenticatedAt int64 `json:"authenticated_at"`
-	// MFAAt records second-factor verification in Unix milliseconds, or zero.
-	MFAAt int64 `json:"mfa_at,omitempty"`
-	// ExpiresAt is the absolute grant deadline in Unix milliseconds.
-	ExpiresAt int64 `json:"expires_at"`
-	// RevokedAt records revocation time in Unix milliseconds, or zero while active.
-	RevokedAt int64 `json:"revoked_at,omitempty"`
+	// CreatedAt records creation time.
+	CreatedAt time.Time `json:"created_at"`
+	// AuthenticatedAt records the last primary authentication time.
+	AuthenticatedAt time.Time `json:"authenticated_at"`
+	// MFAAt records second-factor verification, or is nil when absent.
+	MFAAt *time.Time `json:"mfa_at,omitempty"`
+	// ExpiresAt is the absolute grant deadline.
+	ExpiresAt time.Time `json:"expires_at"`
+	// RevokedAt records revocation time, or is nil while active.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 }
 
 // Token stores the digest and replay state of an API credential.
 type Token struct {
 	// ID is the credential digest; GrantID identifies its grant; Kind selects access or refresh.
 	ID, GrantID, Kind string
-	// ExpiresAt and UsedAt record expiry and consumption in Unix milliseconds; zero UsedAt means unused.
-	ExpiresAt, UsedAt int64
+	// ExpiresAt records the credential deadline.
+	ExpiresAt time.Time
+	// UsedAt records consumption, or is nil while unused.
+	UsedAt *time.Time
 }
 
 // Challenge.Payload contains flow state, never a cleartext password or TOTP secret.
 type Challenge struct {
 	// ID identifies flow state; Purpose selects the flow; UserID identifies its owner; SecretHash verifies proof; Payload contains serialized state.
 	ID, Purpose, UserID, SecretHash, Payload string
-	// ExpiresAt is the challenge deadline in Unix milliseconds.
-	ExpiresAt int64
+	// ExpiresAt is the challenge deadline.
+	ExpiresAt time.Time
 	// Attempts counts failed proof attempts.
 	Attempts int
 }
@@ -159,8 +161,8 @@ type RateBucket struct {
 	ID string
 	// Count records attempts within the window.
 	Count int
-	// ExpiresAt ends the window in Unix milliseconds.
-	ExpiresAt int64
+	// ExpiresAt ends the window.
+	ExpiresAt time.Time
 }
 
 // Principal describes an authenticated account and its authoritative grant.
@@ -173,8 +175,8 @@ type Principal struct {
 	Method string `json:"method"`
 	// AuthenticatedAt records the last primary authentication time.
 	AuthenticatedAt time.Time `json:"authenticated_at"`
-	// MFAVerifiedAt records second-factor verification, or is zero if absent.
-	MFAVerifiedAt time.Time `json:"mfa_verified_at,omitempty"`
+	// MFAVerifiedAt records second-factor verification, or is nil if absent.
+	MFAVerifiedAt *time.Time `json:"mfa_verified_at,omitempty"`
 }
 
 // TokenPair returns API credentials after login or refresh.
@@ -199,8 +201,8 @@ type Result struct {
 	Challenge string `json:"challenge,omitempty"`
 	// Next names the next action required by the client.
 	Next string `json:"next,omitempty"`
-	// ExpiresAt bounds the issued authentication grant.
-	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	// ExpiresAt bounds the grant or challenge, or is nil when no deadline applies.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // LoginOptions is supplied by the application/transport, not copied blindly from JSON.

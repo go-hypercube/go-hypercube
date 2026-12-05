@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/go-hypercube/go-hypercube/internal/sqltime"
 	"github.com/go-hypercube/go-hypercube/web"
 )
 
@@ -178,13 +179,13 @@ func (s *Service) endpoint(guard Guard, action string) web.Handler {
 		case "register":
 			var token string
 			token, e = s.BeginRegistration(ctx, input.Kind, input.Value, options.IP)
-			data = Result{Challenge: token, Next: "register_complete", ExpiresAt: s.now().Add(s.options.ChallengeLifetime)}
+			data = Result{Challenge: token, Next: "register_complete", ExpiresAt: sqltime.Pointer(s.now().Add(s.options.ChallengeLifetime))}
 		case "register_complete":
 			data, e = s.CompleteRegistration(ctx, input.Challenge, input.Code, input.Password, options)
 		case "reset":
 			var token string
 			token, e = s.BeginPasswordReset(ctx, input.Kind, input.Value, options.IP)
-			data = Result{Challenge: token, Next: "reset_complete", ExpiresAt: s.now().Add(s.options.ChallengeLifetime)}
+			data = Result{Challenge: token, Next: "reset_complete", ExpiresAt: sqltime.Pointer(s.now().Add(s.options.ChallengeLifetime))}
 		case "reset_complete":
 			e = s.ResetPassword(ctx, input.Challenge, input.Code, input.Password)
 		case "mfa_complete":
@@ -229,7 +230,7 @@ func (s *Service) endpoint(guard Guard, action string) web.Handler {
 		case "identifier_start":
 			var token string
 			token, e = s.BeginIdentifierChange(ctx, p, input.Kind, input.Value, input.OldID)
-			data = Result{Challenge: token, Next: "identifier_complete", ExpiresAt: s.now().Add(s.options.ChallengeLifetime)}
+			data = Result{Challenge: token, Next: "identifier_complete", ExpiresAt: sqltime.Pointer(s.now().Add(s.options.ChallengeLifetime))}
 		case "identifier_complete":
 			e = s.CompleteIdentifierChange(ctx, p, input.Challenge, input.Code)
 		case "identifier_remove":
@@ -352,8 +353,11 @@ func (s *Service) establishSession(c *web.Context, result Result) error {
 	if e != nil {
 		return e
 	}
+	if result.ExpiresAt == nil {
+		return ErrInvalidInput
+	}
 	session.Put("auth.grant", result.Principal.SessionID)
-	session.SetDeadline(result.ExpiresAt)
+	session.SetDeadline(*result.ExpiresAt)
 	return session.Renew(c.Request.Context())
 }
 
