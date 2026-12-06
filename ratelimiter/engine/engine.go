@@ -31,7 +31,7 @@ type State struct {
 	Previous int64
 	// Tokens is fractional token capacity.
 	Tokens float64
-	// Debt is GCRA's outstanding schedule duration in microseconds.
+	// Debt is GCRA's outstanding usage in fractional cost units.
 	Debt float64
 	// Events holds exact sliding-window usage.
 	Events []Event
@@ -139,16 +139,18 @@ func Advance(p rl.Policy, s *State, now, cost int64) rl.Result {
 		s.Expires = now + int64(math.Ceil((float64(cap)-s.Tokens)/rate))
 	case rl.GCRA:
 		interval := float64(period) / float64(p.Limit)
-		s.Debt = math.Max(0, s.Debt-float64(elapsed))
-		available = math.Max(0, float64(cap)-s.Debt/interval)
+		// Accumulate integer costs rather than fractional intervals so a burst
+		// at one timestamp consumes exactly its configured capacity.
+		s.Debt = math.Max(0, s.Debt-float64(elapsed)*float64(p.Limit)/float64(period))
+		available = math.Max(0, float64(cap)-s.Debt)
 		if float64(cost) <= available {
-			s.Debt += float64(cost) * interval
-			available = math.Max(0, float64(cap)-s.Debt/interval)
+			s.Debt += float64(cost)
+			available = math.Max(0, float64(cap)-s.Debt)
 			result.Allowed = true
 		} else {
 			retry = (float64(cost) - available) * interval
 		}
-		s.Expires = now + int64(math.Ceil(s.Debt))
+		s.Expires = now + int64(math.Ceil(s.Debt*interval))
 	}
 	result.Remaining = int64(math.Floor(available))
 	if result.Allowed {
