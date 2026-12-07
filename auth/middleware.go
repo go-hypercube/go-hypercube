@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/web"
 )
 
@@ -134,11 +136,11 @@ func requirement(check func(*web.Context, *Service, Principal) error) web.Middle
 		return func(c *web.Context) error {
 			p, ok := Current(c.Request.Context())
 			if !ok {
-				return web.Abort(401, "authentication required")
+				return web.AbortLocalized(401, i18n.Message{ID: "auth.error.authentication_required"})
 			}
 			service := web.Resolve[*Service](c)
 			if e := check(c, service, p); e != nil {
-				return web.Abort(403, "additional verification required")
+				return web.AbortLocalized(403, i18n.Message{ID: "auth.error.verification_required"})
 			}
 			return next(c)
 		}

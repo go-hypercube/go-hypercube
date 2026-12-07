@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/go-hypercube/go-hypercube/i18n"
 
 	"github.com/go-hypercube/go-hypercube/app"
 	"github.com/go-hypercube/go-hypercube/session"
@@ -211,7 +212,7 @@ func (s *Server) prepare(ctx context.Context) (http.Handler, error) {
 			h = s.loadSession(csrf.Protect(s.config.CSRFKey,
 				csrf.Secure(!s.config.Development), csrf.Path("/"), csrf.SameSite(csrf.SameSiteLaxMode), csrf.FieldName("_token"),
 				csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					s.render(s.newContext(w, r, false), Abort(403, "invalid CSRF token"))
+					s.render(s.newContext(w, r, false), AbortLocalized(403, i18n.Message{ID: "web.invalid_csrf_token"}))
 				})),
 			)(h))
 		}
@@ -320,7 +321,7 @@ func (s *Server) render(c *Context, err error) {
 	// Outer timeout middleware cannot classify errors after this renderer commits.
 	// Apply the active request deadline before custom or default error rendering.
 	if errors.Is(c.Request.Context().Err(), context.DeadlineExceeded) {
-		err = Abort(http.StatusGatewayTimeout, "request timed out")
+		err = AbortLocalized(http.StatusGatewayTimeout, i18n.Message{ID: "web.request_timed_out"})
 	}
 	// A response may fail while committing its session, after the handler has
 	// already prepared success headers but before any bytes reach the client.
@@ -334,47 +335,7 @@ func (s *Server) render(c *Context, err error) {
 		s.config.ErrorHandler(c, err)
 		return
 	}
-	status, message := 500, "Internal Server Error"
-	var fields map[string][]string
-	var he *HTTPError
-	var ve *ValidationError
-	if errors.As(err, &he) {
-		status, message = he.Status, he.Message
-		if status < 400 || status > 599 {
-			status, message = 500, "Internal Server Error"
-		}
-	}
-	if errors.As(err, &ve) {
-		status, message, fields = 422, "Validation failed", ve.Fields
-		if !c.api && c.session != nil {
-			encoded, _ := json.Marshal(fields)
-			c.session.Flash("errors", string(encoded))
-			if writeErr := c.Redirect(303, safeBack(c.Request)); writeErr != nil {
-				c.Logger().Error("write redirect", "error", writeErr)
-			}
-			return
-		}
-	}
-	var writeErr error
-	if c.api {
-		payload := map[string]any{"message": message}
-		if fields != nil {
-			payload["errors"] = fields
-		}
-		writeErr = c.JSON(status, payload)
-	} else {
-		writeErr = c.HTML(status, "<!doctype html><title>"+http.StatusText(status)+"</title><h1>"+template.HTMLEscapeString(message)+"</h1>")
-	}
-	if writeErr != nil {
-		c.Logger().Error("write HTTP error", "error", writeErr)
-		if c.api && c.writer.status.Load() == 0 {
-			// A broken codec must not turn an unwritten error response into a 200.
-			c.Response.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			if fallbackErr := c.Text(http.StatusInternalServerError, "Internal Server Error"); fallbackErr != nil {
-				c.Logger().Error("write fallback HTTP error", "error", fallbackErr)
-			}
-		}
-	}
+	s.renderDefaultError(c, err)
 }
 
 // safeBack returns a local path and query from a same-origin or relative Referer,
@@ -475,7 +436,7 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) serve(ctx context.Context, listener net.Listener, h http.Handler) error {
 	requests, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelRequests()
-	tracker := &requestTracker{done: make(chan struct{})}
+	tracker := &requestTracker{done: make(chan struct{}), reject: s.shutdownRejector()}
 	server := &http.Server{Handler: tracker.wrap(h), ReadHeaderTimeout: s.config.ReadHeaderTimeout, ReadTimeout: s.config.ReadTimeout, WriteTimeout: s.config.WriteTimeout, IdleTimeout: s.config.IdleTimeout, BaseContext: func(net.Listener) context.Context { return requests }}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()

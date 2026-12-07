@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/web"
 	"github.com/go-hypercube/go-hypercube/web/internal/requeststate"
 )
@@ -33,7 +35,7 @@ func Timeout(duration time.Duration) (web.Middleware, error) {
 			err := next(c)
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				if !c.ResponseStarted() {
-					return web.Abort(http.StatusGatewayTimeout, "request timed out")
+					return web.AbortLocalized(http.StatusGatewayTimeout, i18n.Message{ID: "web.request_timed_out"})
 				}
 				return errors.Join(err, ctx.Err())
 			}

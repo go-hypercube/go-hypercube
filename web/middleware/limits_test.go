@@ -43,7 +43,7 @@ func TestCooperativeTimeout(t *testing.T) {
 								case "wrapped-deadline":
 									return fmt.Errorf("database operation: %w", c.Request.Context().Err())
 								case "validation":
-									return &web.ValidationError{Fields: map[string][]string{"name": {"required"}}}
+									return &web.ValidationError{Fields: map[string][]web.Violation{"name": {{Code: "required"}}}}
 								}
 								return nil
 							})

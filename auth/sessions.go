@@ -537,7 +537,7 @@ func (s *Service) BeginIdentifierChange(ctx context.Context, p Principal, kind I
 	if e != nil {
 		return "", e
 	}
-	if e = s.queueMessage(Message{kind, value, "identifier verification", code}); e != nil {
+	if e = s.queueMessage(ctx, Message{Kind: kind, To: value, Purpose: "identifier verification", Code: code}); e != nil {
 		return "", e
 	}
 	return token, nil

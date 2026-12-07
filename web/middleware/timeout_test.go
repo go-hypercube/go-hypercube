@@ -57,7 +57,7 @@ func TestTimeoutPreservesPendingSessionWrites(t *testing.T) {
 							handlerRequest = c.Request
 							require.NoError(t, handlerRequest.Context().Err())
 							if result == "validation" {
-								return &web.ValidationError{Fields: map[string][]string{"name": {"required"}}}
+								return &web.ValidationError{Fields: map[string][]web.Violation{"name": {{Code: "required"}}}}
 							}
 							session, err := c.Session()
 							if err != nil {
@@ -88,7 +88,7 @@ func TestTimeoutPreservesPendingSessionWrites(t *testing.T) {
 				h.ServeHTTP(read, r)
 				require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 				if result == "validation" {
-					require.JSONEq(t, `{"name":["required"]}`, read.Body.String())
+					require.JSONEq(t, `{"name":[{"code":"required"}]}`, read.Body.String())
 				} else {
 					require.JSONEq(t, `"saved"`, read.Body.String())
 				}

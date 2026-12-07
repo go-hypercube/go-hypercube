@@ -249,6 +249,8 @@ type PasswordHasher interface {
 
 // Message contains a verification or recovery delivery request.
 type Message struct {
+	// Locale captures the originating catalog language for delayed delivery.
+	Locale string
 	// Kind selects the delivery channel.
 	Kind IdentifierKind
 	// To is the destination; Purpose describes the flow; Code contains confidential proof.

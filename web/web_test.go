@@ -220,8 +220,8 @@ func TestValidationPreservesNestedFieldPaths(t *testing.T) {
 	for _, value := range []any{namedRequest{}, &namedRequest{}, anonymous, &anonymous} {
 		var validation *ValidationError
 		require.ErrorAs(t, c.Validate(value), &validation)
-		require.Equal(t, map[string][]string{
-			"billing.name": {"required"}, "shipping.name": {"required"},
+		require.Equal(t, map[string][]Violation{
+			"billing.name": {{Code: "required"}}, "shipping.name": {{Code: "required"}},
 		}, validation.Fields)
 	}
 }

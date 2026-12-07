@@ -153,6 +153,11 @@ package's bootstrap contract in generated projects.
 
 ## Authentication and shared sessions
 
+The [`i18n` package](i18n/README.md) provides shared English/Arabic message catalogs,
+named placeholders, plurals, request language selection, and application overrides
+for every built-in user-facing translation. Inject a translator through
+`app.Options.Translator` to add languages or customize framework wording.
+
 The optional first-party [`auth` package](auth/README.md) provides password,
 OAuth/OIDC and MFA flows, browser authentication, and API access/refresh tokens.
 Register it explicitly with `application.UsePlugin`. Run `go run ./examples/auth`

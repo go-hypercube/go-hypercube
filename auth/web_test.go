@@ -32,7 +32,7 @@ func authSite(t *testing.T, f *fixture, configure func(*Options)) (*httptest.Ser
 	f.clock.micros.Store(time.Now().UTC().UnixMicro())
 	cfg, e := config.NewEnvConfigFromString("")
 	must(t, e)
-	application, e := app.New(&app.Options{Config: cfg, Database: f.db, DatabaseDialect: database.SQLite, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	application, e := app.New(&app.Options{Translator: f.s.options.Translator, Config: cfg, Database: f.db, DatabaseDialect: database.SQLite, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	must(t, e)
 	o := f.s.options
 	o.Store = f.store
@@ -376,7 +376,7 @@ func TestDefaultPluginMigrationsAndDependencies(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	cfg, e := config.NewEnvConfigFromString("")
 	must(t, e)
-	application, e := app.New(&app.Options{Config: cfg, Database: db, DatabaseDialect: database.SQLite, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	application, e := app.New(&app.Options{Translator: f.s.options.Translator, Config: cfg, Database: db, DatabaseDialect: database.SQLite, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	must(t, e)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

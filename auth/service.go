@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/internal/sqltime"
 	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/google/uuid"
@@ -35,6 +37,13 @@ func NewService(options Options, store Store) (*Service, error) {
 	}
 	if store == nil {
 		return nil, fmt.Errorf("auth: store required")
+	}
+	if options.Translator == nil {
+		var err error
+		options.Translator, err = i18n.Default()
+		if err != nil {
+			return nil, err
+		}
 	}
 	if options.Hasher == nil {
 		options.Hasher = Argon2id{}
@@ -219,7 +228,8 @@ func (s *Service) checkCode(r Repository, c *Challenge, code string) error {
 }
 
 // queueMessage queues delivery without blocking indefinitely.
-func (s *Service) queueMessage(m Message) error {
+func (s *Service) queueMessage(ctx context.Context, m Message) error {
+	m.Locale = s.options.Translator.Match(i18n.Locale(ctx).String(), "").String()
 	select {
 	case s.delivery <- m:
 		return nil
@@ -245,7 +255,7 @@ func (s *Service) RunDelivery(ctx context.Context) {
 					if m.To == "" {
 						continue
 					}
-					deliveryCtx, cancel := context.WithTimeout(ctx, s.options.DeliveryTimeout)
+					deliveryCtx, cancel := context.WithTimeout(i18n.WithLocale(i18n.WithTranslator(ctx, s.options.Translator), s.options.Translator.Match(m.Locale, "")), s.options.DeliveryTimeout)
 					err := s.options.Sender.Send(deliveryCtx, m)
 					cancel()
 					if err != nil {
@@ -307,9 +317,9 @@ func (s *Service) BeginRegistration(ctx context.Context, kind IdentifierKind, va
 	}
 	m := Message{}
 	if deliver {
-		m = Message{kind, value, "registration", code}
+		m = Message{Kind: kind, To: value, Purpose: "registration", Code: code}
 	}
-	if e = s.queueMessage(m); e != nil {
+	if e = s.queueMessage(ctx, m); e != nil {
 		return "", e
 	}
 	return token, nil
@@ -552,9 +562,9 @@ func (s *Service) BeginPasswordReset(ctx context.Context, kind IdentifierKind, v
 	}
 	m := Message{}
 	if send {
-		m = Message{kind, value, "password reset", code}
+		m = Message{Kind: kind, To: value, Purpose: "password reset", Code: code}
 	}
-	if e = s.queueMessage(m); e != nil {
+	if e = s.queueMessage(ctx, m); e != nil {
 		return "", e
 	}
 	return token, nil

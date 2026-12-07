@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/web"
 )
 
@@ -44,7 +46,7 @@ func AllowContentType(types ...string) (web.Middleware, error) {
 			}
 			kind, _, err := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
 			if err != nil || !allowed[strings.ToLower(kind)] {
-				return web.Abort(http.StatusUnsupportedMediaType, "unsupported content type")
+				return web.AbortLocalized(http.StatusUnsupportedMediaType, i18n.Message{ID: "web.unsupported_content_type"})
 			}
 			return next(c)
 		}
