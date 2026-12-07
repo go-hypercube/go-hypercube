@@ -55,7 +55,7 @@ func TestSQLIntegration(t *testing.T) {
 		dialect     database.Dialect
 		driver, env string
 	}{
-		{database.Postgres, "pgx", "AUTH_TEST_POSTGRES_DSN"}, {database.MySQL, "mysql", "AUTH_TEST_MYSQL_DSN"},
+		{database.Postgres, "pgx", "POSTGRES_DSN"}, {database.MySQL, "mysql", "MYSQL_DSN"},
 	} {
 		t.Run(string(tc.dialect), func(t *testing.T) {
 			dsn := os.Getenv(tc.env)

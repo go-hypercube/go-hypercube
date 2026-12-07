@@ -17,8 +17,8 @@ import (
 )
 
 var (
-	postgresDSN = flag.String("postgres-dsn", os.Getenv("AUTH_TEST_POSTGRES_DSN"), "dedicated PostgreSQL test database")
-	mysqlDSN    = flag.String("mysql-dsn", os.Getenv("AUTH_TEST_MYSQL_DSN"), "dedicated MySQL test database")
+	postgresDSN = flag.String("postgres-dsn", os.Getenv("POSTGRES_DSN"), "dedicated PostgreSQL test database")
+	mysqlDSN    = flag.String("mysql-dsn", os.Getenv("MYSQL_DSN"), "dedicated MySQL test database")
 )
 
 func TestSQLIntegration(t *testing.T) {
