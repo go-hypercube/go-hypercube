@@ -11,4 +11,6 @@ words = [
     "memoryqueue",
     "statementbegin",
     "statementend",
+    "ratelimiter",
+    "ratelimitertest",
 ]
