@@ -50,8 +50,8 @@ jobs:
 
       - name: Run tests with race
         env:
-          AUTH_TEST_POSTGRES_DSN: postgres://hypercube:localtest@127.0.0.1:15432/hypercube_test?sslmode=disable
-          AUTH_TEST_MYSQL_DSN: hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC
+          POSTGRES_DSN: postgres://hypercube:localtest@127.0.0.1:15432/hypercube_test?sslmode=disable
+          MYSQL_DSN: hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC
         run: go test -race -count=1 -timeout=5m -v ./...
 
   lint:

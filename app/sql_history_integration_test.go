@@ -25,8 +25,8 @@ func TestSQLHistory(t *testing.T) {
 		env, driver string
 		dialect     database.Dialect
 	}{
-		{"AUTH_TEST_POSTGRES_DSN", "pgx", database.Postgres},
-		{"AUTH_TEST_MYSQL_DSN", "mysql", database.MySQL},
+		{"POSTGRES_DSN", "pgx", database.Postgres},
+		{"MYSQL_DSN", "mysql", database.MySQL},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			dsn := os.Getenv(tc.env)

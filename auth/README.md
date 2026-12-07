@@ -263,7 +263,7 @@ go test ./auth -run TestSQLIntegration -v \
   -mysql-dsn='hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC'
 ```
 
-Alternatively set `AUTH_TEST_POSTGRES_DSN` and `AUTH_TEST_MYSQL_DSN`.
+Alternatively set `POSTGRES_DSN` and `MYSQL_DSN`.
 Database integration tests require databases without existing auth tables.
 They create and remove only their own auth tables and leave containers running.
 Unit/protocol tests use SQLite, deterministic clocks, and local signed OIDC
