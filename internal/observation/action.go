@@ -35,6 +35,14 @@ func (a *Action) Skip() { a.operation.Status = event.Skipped }
 
 // Finish publishes a terminal snapshot after all operation bookkeeping.
 func (a *Action) Finish(ctx context.Context, err error) {
+	if a.client != nil {
+		_ = a.client.Publish(ctx, a.Result(err))
+	}
+}
+
+// Result constructs a terminal snapshot without publishing it, allowing an owner
+// to include notification-drain failures before closing its bus with a final event.
+func (a *Action) Result(err error) any {
 	if a.operation.Status != event.Skipped {
 		a.operation.Status = event.Completed
 	}
@@ -42,7 +50,7 @@ func (a *Action) Finish(ctx context.Context, err error) {
 		a.operation.Status, a.operation.Error = event.Failed, ErrorText(err)
 	}
 	a.operation.Duration = time.Since(a.started)
-	a.publish(ctx)
+	return a.wrap(a.operation)
 }
 
 // observationMessage supplies a detached failure description without private data.

@@ -100,8 +100,7 @@ func (app *App) Setup(ctx context.Context) error {
 		action.Finish(ctx, err)
 		return app.failStartup(ctx, err)
 	}
-	action.Finish(ctx, nil)
-	app.finishLifecycle(phaseSetup)
+	app.finishStartup(ctx, phaseSetup, action)
 	return nil
 }
 
@@ -173,8 +172,7 @@ func (app *App) Boot(ctx context.Context) error {
 		action.Finish(ctx, err)
 		return app.failStartup(ctx, err)
 	}
-	action.Finish(ctx, nil)
-	app.finishLifecycle(phaseBooted)
+	app.finishStartup(ctx, phaseBooted, action)
 	return nil
 }
 
@@ -209,9 +207,11 @@ func (app *App) Shutdown(ctx context.Context) error {
 		return err
 	}
 	action := app.lifecycleAction(ctx, "shutdown")
-	err = app.cleanupPlugins(ctx)
-	action.Finish(ctx, err)
-	err = errors.Join(err, app.events.Close(ctx))
+	cleanupErr := app.cleanupPlugins(ctx)
+	drainErr := app.events.CloseWithFinal(ctx, hostAppNamespace, func(drainErr error) any {
+		return action.Result(errors.Join(cleanupErr, drainErr))
+	})
+	err = errors.Join(cleanupErr, drainErr)
 	app.stateMu.Lock()
 	app.shutdownErr = err
 	app.stateMu.Unlock()

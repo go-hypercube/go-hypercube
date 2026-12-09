@@ -61,6 +61,46 @@ func (b *Bus) Close(ctx context.Context) error {
 	return b.join(ctx, subscriptions)
 }
 
+// CloseWithFinal stops publication and subscription admission, drains accepted
+// callbacks, then calls final with the drain result to build a last notification.
+// A nil payload skips notification. The factory runs outside bus locks.
+// Final delivery uses the remaining context budget and is best effort: its own
+// teardown errors cannot change the outcome already supplied to final and returned
+// to the caller. A later Close can join callbacks that ignored cancellation.
+// Only the bus owner may call this; source must be nonempty and final nonnil.
+func (b *Bus) CloseWithFinal(ctx context.Context, source string, final func(error) any) error {
+	if source == "" || final == nil {
+		return ErrInvalidOptions
+	}
+	ctx, cancel := context.WithTimeout(ctx, b.options.ShutdownTimeout)
+	defer cancel()
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return ErrClosed
+	}
+	b.closed = true
+	targets := make(map[*Subscription]uint64, len(b.listeners))
+	for s := range b.listeners {
+		targets[s] = s.stats.Accepted
+	}
+	b.mu.Unlock()
+	// Also close queues if the owner's snapshot factory panics.
+	defer func() { _ = b.Close(ctx) }()
+	var drainErr error
+	for s, target := range targets {
+		if drainErr = s.flush(ctx, target); drainErr != nil {
+			break
+		}
+	}
+	if payload := final(drainErr); !nilPayload(payload) {
+		b.mu.Lock()
+		b.publishLocked(ctx, source, payload)
+		b.mu.Unlock()
+	}
+	return drainErr
+}
+
 // join bounds teardown and cancels every selected worker if its budget expires.
 func (b *Bus) join(ctx context.Context, subscriptions []*Subscription) error {
 	ctx, cancel := context.WithTimeout(ctx, b.options.ShutdownTimeout)

@@ -117,6 +117,13 @@ func (c *Client) Publish(ctx context.Context, payload any) error {
 	if b.closed {
 		return ErrClosed
 	}
+	b.publishLocked(ctx, c.source, payload)
+	return nil
+}
+
+// publishLocked admits a validated payload, including the owner's final snapshot.
+// The caller must hold b.mu and decide whether publication is still allowed.
+func (b *Bus) publishLocked(ctx context.Context, source string, payload any) {
 	var delivery notification
 	prepared := false
 	for s := range b.listeners {
@@ -124,7 +131,7 @@ func (c *Client) Publish(ctx context.Context, payload any) error {
 			continue
 		}
 		if !prepared {
-			delivery = notification{ctx: context.WithoutCancel(ctx), envelope: Envelope{Source: c.source, Time: time.Now().UTC(), Data: payload}}
+			delivery = notification{ctx: context.WithoutCancel(ctx), envelope: Envelope{Source: source, Time: time.Now().UTC(), Data: payload}}
 			prepared = true
 		}
 		select {
@@ -134,7 +141,6 @@ func (c *Client) Publish(ctx context.Context, payload any) error {
 			s.stats.Dropped++
 		}
 	}
-	return nil
 }
 
 // nilPayload recognizes both untyped nil and typed nil reference values.

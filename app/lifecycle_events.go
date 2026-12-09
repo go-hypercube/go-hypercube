@@ -14,6 +14,12 @@ func (app *App) lifecycleAction(ctx context.Context, name string) *observation.A
 	return observation.Begin(ctx, app.Events(), name, func(op event.Operation) any { return LifecycleEvent{Operation: op} })
 }
 
+// finishStartup commits successful startup state before publishing completion.
+func (app *App) finishStartup(ctx context.Context, phase lifecyclePhase, action *observation.Action) {
+	app.finishLifecycle(phase)
+	action.Finish(ctx, nil)
+}
+
 // runPluginAction observes a callback without changing its result or panic behavior.
 func (app *App) runPluginAction(ctx context.Context, p plugin.Plugin, name string, run func() error) (err error) {
 	action := observation.Begin(ctx, app.events.Client(p.Name()), name, func(op event.Operation) any { return plugin.LifecycleEvent{Operation: op, Name: p.Name()} })

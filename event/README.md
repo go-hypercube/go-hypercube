@@ -107,7 +107,13 @@ but must not flush or close itself from inside its own callback.
 The app closes plugin-owned subscriptions before resource cleanup and leaves host
 observers running through plugin shutdown notifications. Host callbacks must not
 call app lifecycle methods or depend on plugin resources during teardown. The app
-then closes and drains the bus. Plugin startup and shutdown panics finalize
+then stops new event admission and drains accepted callbacks before constructing
+its final shutdown notification. That notification includes plugin cleanup and
+listener-drain errors. Its own delivery uses the remaining shutdown budget and is
+best effort; delivery failures cannot change the finalized shutdown result.
+Standalone bus owners can use `CloseWithFinal(ctx, source, final)` for the same
+ordering, with `final` constructing a payload from the drain result.
+Plugin startup and shutdown panics finalize
 observers and lifecycle state before the original panic value is rethrown. A panic
 during startup-failure cleanup is retained in the returned cleanup error so it
 cannot replace the original startup failure.
