@@ -22,6 +22,8 @@ type Service struct {
 	options Options
 	// store owns authoritative authentication records.
 	store Store
+	// rates contains reusable admission backends independent of auth transactions.
+	rates rateLimiters
 	// hashSlots limits concurrent expensive password operations.
 	hashSlots chan struct{}
 	// dummyHash supports password checks for unknown identifiers.
@@ -52,7 +54,11 @@ func NewService(options Options, store Store) (*Service, error) {
 		options.AccessTokens = session.RandomTokens{}
 	}
 	options = cloneOptions(options)
-	s := &Service{options: options, store: store, hashSlots: make(chan struct{}, options.HashConcurrency), delivery: make(chan Message, 128)}
+	rates, err := options.newRateLimiters()
+	if err != nil {
+		return nil, err
+	}
+	s := &Service{options: options, store: store, rates: rates, hashSlots: make(chan struct{}, options.HashConcurrency), delivery: make(chan Message, 128)}
 	dummy, e := randomToken()
 	if e != nil {
 		return nil, e
@@ -155,32 +161,6 @@ func (s *Service) verifyPassword(ctx context.Context, password, hash string) (bo
 		return false, ctx.Err()
 	}
 	return s.options.Hasher.Verify(ctx, password, hash)
-}
-
-// limit increments a shared rate bucket and rejects excess attempts.
-func (s *Service) limit(r Repository, key string, limit int, ttl time.Duration) error {
-	now := s.now()
-	id := digest(key)
-	bucket, e := r.GetRate(id)
-	if e != nil && !errors.Is(e, ErrNotFound) {
-		return e
-	}
-	if errors.Is(e, ErrNotFound) || !bucket.ExpiresAt.After(now) {
-		bucket = RateBucket{ID: id, ExpiresAt: sqltime.Normalize(now.Add(ttl))}
-	}
-	if bucket.Count >= limit {
-		return ErrRateLimited
-	}
-	bucket.Count++
-	return r.SaveRate(bucket)
-}
-
-// loginLimits applies identifier and source-address rate limits.
-func (s *Service) loginLimits(r Repository, key, ip string) error {
-	if err := s.limit(r, "ip:"+ip+":"+fixedWindow(s.now().UnixMilli()), s.options.IPAttempts, time.Minute); err != nil {
-		return err
-	}
-	return s.limit(r, "login:"+key+":"+fixedWindow(s.now().UnixMilli()), s.options.IdentifierAttempts, time.Minute)
 }
 
 // challenge persists bounded flow state and returns its challenge token.
@@ -290,6 +270,12 @@ func (s *Service) BeginRegistration(ctx context.Context, kind IdentifierKind, va
 			return "", e
 		}
 	}
+	if e = s.loginLimits(ctx, identifierID(kind, value), ip); e != nil {
+		return "", e
+	}
+	if e = limit(ctx, s.rates.resend, "send:"+identifierID(kind, value)); e != nil {
+		return "", e
+	}
 	code, e := randomCode()
 	if e != nil {
 		return "", e
@@ -298,12 +284,6 @@ func (s *Service) BeginRegistration(ctx context.Context, kind IdentifierKind, va
 	var deliver bool
 	e = s.mutate(ctx, func(r Repository) error {
 		deliver = false
-		if e := s.loginLimits(r, identifierID(kind, value), ip); e != nil {
-			return e
-		}
-		if e := s.limit(r, "send:"+identifierID(kind, value), 1, s.options.ResendCooldown); e != nil {
-			return e
-		}
 		_, e := r.GetIdentifier(identifierID(kind, value))
 		if e != nil && !errors.Is(e, ErrNotFound) {
 			return e
@@ -416,14 +396,14 @@ func (s *Service) Login(ctx context.Context, kind IdentifierKind, value, passwor
 	if e != nil {
 		return Result{}, ErrInvalidCredentials
 	}
+	if e = s.loginLimits(ctx, identifierID(kind, normalized), options.IP); e != nil {
+		return Result{}, e
+	}
 	var account Password
 	var user User
 	found := false
 	e = s.mutate(ctx, func(r Repository) error {
 		found = false
-		if e := s.loginLimits(r, identifierID(kind, normalized), options.IP); e != nil {
-			return e
-		}
 		identifier, e := r.GetIdentifier(identifierID(kind, normalized))
 		if errors.Is(e, ErrNotFound) {
 			return nil
@@ -522,6 +502,12 @@ func (s *Service) BeginPasswordReset(ctx context.Context, kind IdentifierKind, v
 	if e != nil {
 		return "", e
 	}
+	if e = s.loginLimits(ctx, identifierID(kind, value), ip); e != nil {
+		return "", e
+	}
+	if e = limit(ctx, s.rates.resend, "send:"+identifierID(kind, value)); e != nil {
+		return "", e
+	}
 	code, e := randomCode()
 	if e != nil {
 		return "", e
@@ -531,12 +517,6 @@ func (s *Service) BeginPasswordReset(ctx context.Context, kind IdentifierKind, v
 	e = s.mutate(ctx, func(r Repository) error {
 		send = false
 		userID := ""
-		if e := s.loginLimits(r, identifierID(kind, value), ip); e != nil {
-			return e
-		}
-		if e := s.limit(r, "send:"+identifierID(kind, value), 1, s.options.ResendCooldown); e != nil {
-			return e
-		}
 		identifier, e := r.GetIdentifier(identifierID(kind, value))
 		if e == nil {
 			user, e := r.GetUser(identifier.UserID)

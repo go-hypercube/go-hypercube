@@ -73,6 +73,9 @@ func (s *Service) BeginOAuth(ctx context.Context, provider string, options OAuth
 			return OAuthStart{}, e
 		}
 	}
+	if e := s.loginLimits(ctx, "oauth:"+provider+":"+options.Login.IP, options.Login.IP); e != nil {
+		return OAuthStart{}, e
+	}
 	nonce, e := randomToken()
 	if e != nil {
 		return OAuthStart{}, e
@@ -88,11 +91,11 @@ func (s *Service) BeginOAuth(ctx context.Context, provider string, options OAuth
 	}
 	var state string
 	e = s.mutate(ctx, func(r Repository) error {
-		if e := s.loginLimits(r, "oauth:"+provider+":"+options.Login.IP, options.Login.IP); e != nil {
-			return e
-		}
 		userID := ""
 		if options.LinkTo != nil {
+			if _, e := s.recent(ctx, r, *options.LinkTo); e != nil {
+				return e
+			}
 			userID = options.LinkTo.UserID
 		}
 		var e error
@@ -246,17 +249,20 @@ func (s *Service) BeginNative(ctx context.Context, provider, clientID, ip string
 			return NativeChallenge{}, e
 		}
 	}
+	if e := s.loginLimits(ctx, "native:"+provider+":"+ip, ip); e != nil {
+		return NativeChallenge{}, e
+	}
 	nonce, e := randomToken()
 	if e != nil {
 		return NativeChallenge{}, e
 	}
 	var token string
 	e = s.mutate(ctx, func(r Repository) error {
-		if e := s.loginLimits(r, "native:"+provider+":"+ip, ip); e != nil {
-			return e
-		}
 		userID := ""
 		if linkTo != nil {
+			if _, e := s.recent(ctx, r, *linkTo); e != nil {
+				return e
+			}
 			userID = linkTo.UserID
 		}
 		var e error

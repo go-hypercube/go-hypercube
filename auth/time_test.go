@@ -14,7 +14,7 @@ func TestAuthDatetimeBoundaries(t *testing.T) {
 	for _, flow := range []string{"access", "grant", "challenge", "recent", "rate"} {
 		for _, offset := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
 			t.Run(flow+"/"+offset.String(), func(t *testing.T) {
-				f := newFixture(t, nil)
+				f := newFixture(t, func(o *Options) { o.ResendCooldown = time.Second })
 				var deadline time.Time
 				var check func() error
 				var expired error
@@ -52,9 +52,11 @@ func TestAuthDatetimeBoundaries(t *testing.T) {
 					expired = ErrForbidden
 				case "rate":
 					deadline = f.clock.Now().Add(time.Second)
-					require.NoError(t, f.store.Transact(f.ctx, func(r Repository) error { return f.s.limit(r, "boundary", 1, time.Second) }))
+					_, err := f.s.BeginRegistration(f.ctx, Email, "boundary@example.com", "ip")
+					require.NoError(t, err)
 					check = func() error {
-						return f.store.Transact(f.ctx, func(r Repository) error { return f.s.limit(r, "boundary", 1, time.Second) })
+						_, err := f.s.BeginRegistration(f.ctx, Email, "boundary@example.com", "ip")
+						return err
 					}
 					// A window is available again at its deadline, unlike an expiring credential.
 					f.clock.micros.Store(deadline.Add(offset).UnixMicro())

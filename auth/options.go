@@ -16,6 +16,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/i18n"
 
 	"github.com/go-hypercube/go-hypercube/config"
+	"github.com/go-hypercube/go-hypercube/ratelimiter"
 	"github.com/go-hypercube/go-hypercube/session"
 )
 
@@ -46,6 +47,10 @@ type Options struct {
 	ActiveKey string
 	// Store overrides the plugin's default SQL authentication store.
 	Store Store
+	// NewRateLimiter is required and constructs each namespaced rule once per service.
+	// It must preserve policy and support concurrent construction when shared by services.
+	// The caller owns driver migrations, cleanup, clients, and database pools.
+	NewRateLimiter func(namespace string, policy ratelimiter.Policy) (ratelimiter.Limiter, error)
 	// Hasher overrides the default Argon2id password hasher.
 	Hasher PasswordHasher
 	// Sender delivers verification and recovery messages.
@@ -54,7 +59,7 @@ type Options struct {
 	Providers map[string]ExternalProvider
 	// MobileRedirects lists exact allowed app callback URLs.
 	MobileRedirects []string
-	// Clock supplies the authentication clock; defaults to time.Now.
+	// Clock supplies the record and proof clock; defaults to time.Now. Rate drivers own their clocks.
 	Clock func() time.Time
 	// ClientIP extracts the source used for rate limits; configure trusted proxies explicitly.
 	ClientIP func(*http.Request) string
@@ -95,6 +100,14 @@ func DefaultOptions() Options {
 
 // validate rejects incomplete or inconsistent authentication configuration.
 func (o Options) validate() error {
+	if o.NewRateLimiter == nil {
+		return fmt.Errorf("%w: rate limiter factory required", ErrInvalidInput)
+	}
+	for _, rule := range o.rateLimitRules() {
+		if _, err := rule.policy.Normalize(); err != nil {
+			return fmt.Errorf("auth: %s policy: %w", rule.namespace, err)
+		}
+	}
 	for name, value := range map[string]any{"sender": o.Sender, "hasher": o.Hasher, "store": o.Store, "views": o.Views, "access tokens": o.AccessTokens} {
 		if value != nil && nilValue(value) {
 			return fmt.Errorf("%w: nil %s", ErrInvalidInput, name)

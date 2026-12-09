@@ -7,6 +7,10 @@ on:
   push:
   pull_request:
 
+defaults:
+  run:
+    working-directory: go-hypercube
+
 jobs:
   test:
     name: test
@@ -39,10 +43,20 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-ratelimiter-memory
+          path: hypercube-ratelimiter-memory
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-ratelimiter-sql
+          path: hypercube-ratelimiter-sql
       - uses: actions/setup-go@v7
         with:
-          go-version-file: "./go.mod"
-          cache-dependency-path: "./go.sum"
+          go-version-file: "go-hypercube/go.mod"
+          cache-dependency-path: "go-hypercube/go.sum"
           cache: true
 
       - name: Download dependencies
@@ -60,13 +74,24 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-ratelimiter-memory
+          path: hypercube-ratelimiter-memory
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-ratelimiter-sql
+          path: hypercube-ratelimiter-sql
       - uses: actions/setup-go@v7
         with:
-          go-version-file: "./go.mod"
-          cache-dependency-path: "./go.sum"
+          go-version-file: "go-hypercube/go.mod"
+          cache-dependency-path: "go-hypercube/go.sum"
           cache: true
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
+          working-directory: go-hypercube

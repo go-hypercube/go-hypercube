@@ -193,14 +193,26 @@ func (s *Service) ConfirmMFAEnrollment(ctx context.Context, p *Principal, token,
 	if s.options.MFA == MFADisabled {
 		return EnrollmentResult{}, ErrDisabled
 	}
+	var owner string
+	e := s.store.Transact(ctx, func(r Repository) error {
+		var err error
+		owner, err = s.enrollmentOwner(ctx, r, p, token)
+		return err
+	})
+	if e != nil {
+		return EnrollmentResult{}, e
+	}
+	if e = limit(ctx, s.rates.enrollment, "mfa-enroll:"+owner); e != nil {
+		return EnrollmentResult{}, e
+	}
 	var out EnrollmentResult
-	e := s.mutate(ctx, func(r Repository) error {
+	e = s.mutate(ctx, func(r Repository) error {
 		userID, e := s.enrollmentOwner(ctx, r, p, token)
 		if e != nil {
 			return e
 		}
-		if e = s.limit(r, "mfa-enroll:"+userID+":"+fixedWindow(s.now().UnixMilli()), s.options.ChallengeAttempts, time.Minute); e != nil {
-			return e
+		if userID != owner {
+			return ErrInvalidChallenge
 		}
 		f, e := r.GetFactor(userID)
 		if errors.Is(e, ErrNotFound) {

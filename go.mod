@@ -9,6 +9,8 @@ require (
 	github.com/go-co-op/gocron/v2 v2.22.0
 	github.com/go-hypercube/hypercube-cache-memory v0.0.0-20260806114332-e975c82582c0
 	github.com/go-hypercube/hypercube-queue-memory v0.0.0-20261003003617-851cf943d034
+	github.com/go-hypercube/hypercube-ratelimiter-memory v0.0.0
+	github.com/go-hypercube/hypercube-ratelimiter-sql v0.0.0
 	github.com/go-jose/go-jose/v4 v4.1.4
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-sql-driver/mysql v1.9.3
@@ -32,6 +34,10 @@ require (
 	golang.org/x/text v0.43.0
 	google.golang.org/protobuf v1.36.12
 )
+
+replace github.com/go-hypercube/hypercube-ratelimiter-memory => ../hypercube-ratelimiter-memory
+
+replace github.com/go-hypercube/hypercube-ratelimiter-sql => ../hypercube-ratelimiter-sql
 
 require (
 	filippo.io/edwards25519 v1.1.0 // indirect

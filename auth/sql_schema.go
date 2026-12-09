@@ -42,8 +42,6 @@ func Migrations(d database.Dialect) ([]*migration.Migration, error) {
 		fmt.Sprintf("CREATE TABLE auth_challenges (id %s PRIMARY KEY, purpose VARCHAR(32) NOT NULL, user_id %s NULL, secret_hash VARCHAR(128) NOT NULL, payload %s NOT NULL, expires_at %s NOT NULL, attempts INTEGER NOT NULL)", keyType, uuidType, jsonType, timestampType),
 		"CREATE INDEX auth_challenges_user_idx ON auth_challenges (user_id)",
 		"CREATE INDEX auth_challenges_expiry_idx ON auth_challenges (expires_at)",
-		fmt.Sprintf("CREATE TABLE auth_rates (id %s PRIMARY KEY, attempt_count INTEGER NOT NULL, expires_at %s NOT NULL)", keyType, timestampType),
-		"CREATE INDEX auth_rates_expiry_idx ON auth_rates (expires_at)",
 	}
 	if d == database.MySQL {
 		for i, statement := range up {
@@ -52,6 +50,6 @@ func Migrations(d database.Dialect) ([]*migration.Migration, error) {
 			}
 		}
 	}
-	down := []string{"DROP TABLE auth_rates", "DROP TABLE auth_challenges", "DROP TABLE auth_tokens", "DROP TABLE auth_grants", "DROP TABLE auth_recovery_codes", "DROP TABLE auth_factors", "DROP TABLE auth_external_accounts", "DROP TABLE auth_passwords", "DROP TABLE auth_identifiers", "DROP TABLE auth_users"}
+	down := []string{"DROP TABLE auth_challenges", "DROP TABLE auth_tokens", "DROP TABLE auth_grants", "DROP TABLE auth_recovery_codes", "DROP TABLE auth_factors", "DROP TABLE auth_external_accounts", "DROP TABLE auth_passwords", "DROP TABLE auth_identifiers", "DROP TABLE auth_users"}
 	return []*migration.Migration{{MigrationName: "001_auth", Up: up, Down: down}}, nil
 }

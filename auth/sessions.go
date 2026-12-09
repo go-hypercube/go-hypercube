@@ -400,6 +400,7 @@ func (s *Service) CheckRecent(ctx context.Context, p Principal) error {
 // ConfirmPassword reauthenticates a grant using its password and any required second factor.
 func (s *Service) ConfirmPassword(ctx context.Context, p Principal, password, code string) (Principal, error) {
 	var credential Password
+	var credentialErr error
 	e := s.mutate(ctx, func(r Repository) error {
 		g, e := s.activeGrant(ctx, r, p.SessionID)
 		if e != nil {
@@ -408,14 +409,21 @@ func (s *Service) ConfirmPassword(ctx context.Context, p Principal, password, co
 		if g.UserID != p.UserID {
 			return ErrForbidden
 		}
-		if e = s.loginLimits(r, "confirm:"+g.UserID, g.ID); e != nil {
-			return e
+		credential, credentialErr = r.GetPassword(g.UserID)
+		// A missing password still consumes an authenticated confirmation attempt.
+		if errors.Is(credentialErr, ErrNotFound) {
+			return nil
 		}
-		credential, e = r.GetPassword(g.UserID)
-		return e
+		return credentialErr
 	})
 	if e != nil {
 		return Principal{}, e
+	}
+	if e = s.loginLimits(ctx, "confirm:"+p.UserID, p.SessionID); e != nil {
+		return Principal{}, e
+	}
+	if credentialErr != nil {
+		return Principal{}, credentialErr
 	}
 	ok, e := s.verifyPassword(ctx, password, credential.Hash)
 	if e != nil {
@@ -501,6 +509,15 @@ func (s *Service) BeginIdentifierChange(ctx context.Context, p Principal, kind I
 	if e != nil {
 		return "", e
 	}
+	if e = s.CheckRecent(ctx, p); e != nil {
+		return "", e
+	}
+	if e = limit(ctx, s.rates.resend, "identifier-send:"+p.UserID); e != nil {
+		return "", e
+	}
+	if e = limit(ctx, s.rates.resend, "send:"+identifierID(kind, value)); e != nil {
+		return "", e
+	}
 	code, e := randomCode()
 	if e != nil {
 		return "", e
@@ -509,12 +526,6 @@ func (s *Service) BeginIdentifierChange(ctx context.Context, p Principal, kind I
 	e = s.mutate(ctx, func(r Repository) error {
 		g, e := s.recent(ctx, r, p)
 		if e != nil {
-			return e
-		}
-		if e = s.limit(r, "identifier-send:"+g.UserID, 1, s.options.ResendCooldown); e != nil {
-			return e
-		}
-		if e = s.limit(r, "send:"+identifierID(kind, value), 1, s.options.ResendCooldown); e != nil {
 			return e
 		}
 		if oldID != "" {
