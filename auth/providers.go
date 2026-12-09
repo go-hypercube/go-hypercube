@@ -61,7 +61,8 @@ type OIDC struct {
 	NativeClientIDs []string
 	// Scopes overrides the requested OIDC scopes.
 	Scopes []string
-	// HTTPClient optionally supplies the discovery and exchange transport.
+	// HTTPClient optionally supplies provider HTTP settings. Non-positive timeouts
+	// use a 10-second default without mutating the supplied client.
 	HTTPClient *http.Client
 	// AllowLoopbackHTTP permits local protocol test servers only.
 	AllowLoopbackHTTP bool
@@ -136,6 +137,11 @@ func (p *OIDC) httpContext(ctx context.Context) context.Context {
 	client := p.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	} else if client.Timeout <= 0 {
+		// OIDC key refreshes run independently of the caller's context.
+		bounded := *client
+		bounded.Timeout = 10 * time.Second
+		client = &bounded
 	}
 	return oidc.ClientContext(ctx, client)
 }
