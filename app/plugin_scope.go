@@ -17,6 +17,7 @@ func (app *App) forPlugin(p plugin.Plugin) *plugin.App {
 	return plugin.NewAppForPlugin(
 		&plugin.Options{
 			Plugin:          p,
+			Events:          app.eventClient(namespace),
 			Database:        app.database,
 			DatabaseDialect: app.Dialect(),
 			Cache:           app.cache,

@@ -295,8 +295,11 @@ plugin exposes `DisableUser` to immediately deny access while that work runs.
 - `BeforeRegister`, `AllowLogin`, and `RequireMFA` are policy callbacks.
   They must be deterministic, safe for concurrent calls, and free of external
   side effects: transaction retries can invoke policy checks again.
-- `OnEvent` receives safe event metadata; the plugin defaults to structured
-  logging. No password, code, or bearer token is included.
+- Subscribe to `auth.Event` through the shared event bus for safe event metadata.
+  The plugin installs a structured audit-log subscription. Standalone services
+  accept `Options.Events`; nil disables observation. No password, code, or bearer
+  token is included. Events are asynchronous and best effort; callback failures
+  never change authentication results.
 - `ClientIP` defaults to the direct peer address. Supply a resolver that trusts
   only your configured proxy network when deployed behind a proxy.
 - `Store` replaces persistence. It must provide serializable, retry-safe

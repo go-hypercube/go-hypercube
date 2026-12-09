@@ -81,13 +81,31 @@ and remain idempotent; visibility renewal cannot guarantee exclusive execution.
 Handler panics become `app.JobPanicError` with a captured stack and follow normal
 retry/dead-letter handling. Scheduled callback errors reach scheduler error listeners.
 
-Set `WorkerOptions.OnJobEvent` to observe delivery and handler activity, confirmed
-settlements, and settlement errors. Each `app.JobEvent` is a snapshot with the
-message identity and attempt number. The callback runs serially on a separate
-goroutine for each `Worker` call. When its buffer fills, the worker drops incoming
-events and logs the drop count at shutdown. `Worker` drains buffered events
-before returning, so callbacks should bound their own I/O. Use these events for
-monitoring and the dead-letter queue for alerts that require durable delivery.
+Framework notifications use the application-owned [event bus](event/README.md).
+Subscribe with `event.Subscribe[T](application.Events(), options, handler)` or use
+`Observe` to watch every event type. Each listener has an independent bounded
+buffer and worker; slow listeners drop incoming notifications rather than block
+application work. `Subscription.Stats()` reports losses and listener failures.
+
+Host listeners registered before `Setup` can observe startup. Plugin, job,
+command, and seeder scopes expose `Events` with their namespace attached.
+Subscriptions receive only future events and never replay history. Plugin listeners
+must initialize callback dependencies before subscribing during `Register`.
+
+The framework publishes lifecycle, plugin, migration, auth, command, seeder,
+worker, job dispatch/delivery, and scheduled execution notifications. Starts and
+outcomes share an operation ID; migration batches report confirmed partial progress.
+`app.JobEvent` retains message/attempt identity and confirmed settlement outcomes.
+`Worker` returns independently of observer delivery; use `Events().Flush(ctx)`
+for host listeners or `Subscription.Flush(ctx)` before inspecting observations.
+
+Stop workers and the scheduler before application shutdown. Plugin-owned listeners
+are stopped before plugin resource cleanup; host listeners remain active through
+shutdown notifications, then drain. Host callbacks must not depend on plugin
+resources during teardown or call application lifecycle methods. Callbacks must
+honor cancellation. If a plugin listener cannot stop within the shutdown deadline,
+cleanup is skipped to avoid releasing resources still in use, and shutdown reports
+the error. This bus is for best-effort notifications; use the job queue for durable work.
 
 Migration SQL and its bookkeeping update share a transaction. Atomic schema
 changes require a database with transactional DDL; MySQL DDL can implicitly commit.

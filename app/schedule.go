@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/go-co-op/gocron/v2"
+	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/google/uuid"
@@ -31,8 +33,22 @@ func (app *App) schedule(crontab, namespace string, task func(context.Context) e
 	if app.scheduler == nil {
 		return ErrSchedulerUnavailable
 	}
+	if task == nil {
+		return scheduler.ErrNilTask
+	}
 	config.Namespace = namespace
-	_, err := app.scheduler.Schedule(crontab, task, config)
+	if config.ID == uuid.Nil {
+		config.ID = uuid.New()
+	}
+	id, name := config.ID, config.Name
+	observed := func(ctx context.Context) (err error) {
+		action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any {
+			return scheduler.Event{Operation: op, Namespace: namespace, Name: name, ScheduleID: id}
+		})
+		defer action.End(ctx, &err)
+		return task(ctx)
+	}
+	_, err := app.scheduler.Schedule(crontab, observed, config)
 	return err
 }
 

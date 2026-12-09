@@ -1,9 +1,11 @@
 package app
 
 import (
-	"sync/atomic"
+	"context"
+	"crypto/rand"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/queue"
 )
 
@@ -56,13 +58,26 @@ func (op JobSettlementOperation) String() string {
 
 // JobEvent is a snapshot of a delivery that an observer can safely retain.
 type JobEvent struct {
-	Kind      JobEventKind
-	Time      time.Time
+	// ID identifies one delivery attempt across all its notifications.
+	ID string
+	// WorkerID identifies the Worker invocation that owns this attempt.
+	WorkerID string
+	// Duration is elapsed time since the delivery was popped.
+	Duration time.Duration
+	// Kind identifies the delivery or settlement stage.
+	Kind JobEventKind
+	// Time records when this stage occurred.
+	Time time.Time
+	// MessageID identifies the logical queued message.
 	MessageID string
+	// QueueName identifies its queue.
 	QueueName string
+	// Namespace retains the original routing namespace, even if malformed.
 	Namespace string
-	JobName   string
-	Attempt   int
+	// JobName identifies the requested handler.
+	JobName string
+	// Attempt is the driver's delivery-attempt number.
+	Attempt int
 	// Error describes a failed handler, the reason for a retry or dead-letter,
 	// or a settlement error, depending on Kind.
 	Error string
@@ -71,59 +86,27 @@ type JobEvent struct {
 	Operation JobSettlementOperation
 }
 
-const jobEventBufferSize = 256
-
-// startJobObserver returns a nonblocking publisher and a drain function.
-// The worker must stop all publishers before draining.
-func (app *App) startJobObserver(queueName string, observe func(JobEvent)) (publish func(JobEvent), drain func()) {
-	events := make(chan JobEvent, jobEventBufferSize)
-	done := make(chan struct{})
-	var dropped atomic.Uint64
-	go func() {
-		defer close(done)
-		for event := range events {
-			app.deliverJobEvent(observe, event)
-		}
-	}()
-
-	return func(event JobEvent) {
-			select {
-			case events <- event:
-			default:
-				dropped.Add(1)
-			}
-		}, func() {
-			close(events)
-			<-done
-			if count := dropped.Load(); count > 0 {
-				app.logger.Warn("job observer events dropped", "queue", queueName, "count", count)
-			}
-		}
-}
-
-func (app *App) deliverJobEvent(observe func(JobEvent), event JobEvent) {
-	defer func() {
-		if value := recover(); value != nil {
-			app.logger.Error("job observer panicked", "kind", event.Kind, "message_id", event.MessageID, "panic", value)
-		}
-	}()
-	observe(event)
-}
-
 // deliveryEvents keeps a copy of the delivery metadata for use after the
 // worker transfers ownership of the message during settlement.
 type deliveryEvents struct {
-	publish  func(JobEvent)
+	// publish admits detached snapshots to the shared bus.
+	publish func(JobEvent)
+	// started supplies the delivery attempt duration origin.
+	started time.Time
+	// snapshot retains only owned scalar delivery metadata.
 	snapshot JobEvent
 }
 
-func newDeliveryEvents(publish func(JobEvent), msg *queue.Message) deliveryEvents {
+// newDeliveryEvents copies identity before settlement transfers message ownership.
+func newDeliveryEvents(publish func(JobEvent), msg *queue.Message, workerID string, started time.Time) deliveryEvents {
 	if publish == nil {
 		return deliveryEvents{}
 	}
 	return deliveryEvents{
 		publish: publish,
+		started: started,
 		snapshot: JobEvent{
+			ID: rand.Text(), WorkerID: workerID,
 			MessageID: msg.ID,
 			QueueName: msg.QueueName,
 			Namespace: msg.Namespace,
@@ -133,13 +116,15 @@ func newDeliveryEvents(publish func(JobEvent), msg *queue.Message) deliveryEvent
 	}
 }
 
+// errorText captures a detached error description.
 func (events deliveryEvents) errorText(err error) string {
 	if events.publish == nil || err == nil {
 		return ""
 	}
-	return err.Error()
+	return observation.ErrorText(err)
 }
 
+// emit publishes a copied delivery snapshot with the current stage.
 func (events deliveryEvents) emit(kind JobEventKind, at time.Time, errText string) {
 	if events.publish == nil {
 		return
@@ -148,5 +133,12 @@ func (events deliveryEvents) emit(kind JobEventKind, at time.Time, errText strin
 	event.Kind = kind
 	event.Time = at
 	event.Error = errText
+	event.Duration = max(0, at.Sub(events.started))
 	events.publish(event)
+}
+
+// jobPublisher binds delivery observations to their original namespace and context.
+func (app *App) jobPublisher(ctx context.Context, namespace string) func(JobEvent) {
+	client := app.eventClient(namespace)
+	return func(e JobEvent) { _ = client.Publish(ctx, e) }
 }

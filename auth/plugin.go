@@ -9,6 +9,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/i18n"
 
 	"github.com/go-hypercube/go-hypercube/cmd"
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/plugin"
 	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/go-hypercube/go-hypercube/web"
@@ -76,14 +77,18 @@ func (p *Plugin) Register(ctx context.Context, a *plugin.App) (*plugin.Registrat
 	if options.Sessions == nil {
 		options.Sessions = plugin.Resolve[*session.Provider](*a)
 	}
-	if options.OnEvent == nil {
-		options.OnEvent = func(ctx context.Context, event Event) {
-			a.Logger.InfoContext(ctx, "authentication event", "event", event.Name, "user_id", event.UserID, "session_id", event.SessionID, "method", event.Method)
-		}
-	}
+	options.Events = a.Events
 	service, e := NewService(options, store)
 	if e != nil {
 		return nil, e
+	}
+	if a.Events != nil {
+		if _, err := event.Subscribe[Event](a.Events, event.ListenerOptions{Name: "auth.audit"}, func(ctx context.Context, e Event) error {
+			a.Logger.InfoContext(ctx, "authentication event", "event", e.Name, "user_id", e.UserID, "session_id", e.SessionID, "method", e.Method)
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("register auth audit listener: %w", err)
+		}
 	}
 	p.service = service
 	plugin.Bind[*Service](*a, service)

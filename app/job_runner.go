@@ -69,7 +69,7 @@ func (app *App) prepareLease(msg *queue.Message, op WorkerOptions) (attemptBudge
 // handler and settlement failures are handled or logged here.
 func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Message, op WorkerOptions) error {
 	started := time.Now()
-	events := newDeliveryEvents(op.OnJobEvent, msg)
+	events := newDeliveryEvents(app.jobPublisher(ctx, msg.Namespace), msg, op.workerID, started)
 	events.emit(JobEventPopped, started, "")
 	budget, err := app.prepareLease(msg, op)
 	if err != nil {

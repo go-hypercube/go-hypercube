@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/namespaced"
 	"github.com/go-hypercube/go-hypercube/queue"
+	"github.com/google/uuid"
 )
 
 // DefaultVisibilityTimeout is stamped on dispatches without an explicit or
@@ -80,7 +83,13 @@ func (app *App) Dispatch(ctx context.Context, jobName string, payload []byte, co
 
 // dispatch enqueues a registered job in namespace, resolving its visibility
 // timeout from the dispatch configuration, job policy, or framework default.
-func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload []byte, config job.DispatchConfig) error {
+func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload []byte, config job.DispatchConfig) (err error) {
+	messageID := uuid.NewString()
+	queueName := ""
+	action := observation.Begin(ctx, app.eventClient(namespace), "dispatch", func(op event.Operation) any {
+		return job.DispatchEvent{Operation: op, Namespace: namespace, JobName: jobName, QueueName: queueName, MessageID: messageID}
+	})
+	defer action.End(ctx, &err)
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -100,8 +109,10 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	if visibilityTimeout < 0 || config.Delay < 0 {
 		return fmt.Errorf("dispatch job %q: %w", jobName, queue.ErrInvalidArgument)
 	}
+	queueName = job.QueueNameFor(j)
 	msg := &queue.Message{
-		QueueName:         job.QueueNameFor(j),
+		ID:                messageID,
+		QueueName:         queueName,
 		Namespace:         namespace,
 		JobName:           jobName,
 		Delay:             config.Delay,

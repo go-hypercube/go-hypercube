@@ -8,6 +8,7 @@ import (
 	"github.com/go-co-op/gocron/v2"
 	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/google/uuid"
@@ -22,6 +23,9 @@ type App struct {
 
 	Logger *slog.Logger
 
+	// Events shares the application bus under this execution scope's namespace.
+	Events *event.Client
+
 	container          *container.ServiceContainer
 	dispatch           func(context.Context, string, []byte, DispatchConfig) error
 	extendVisibility   func(context.Context) error
@@ -32,6 +36,8 @@ type App struct {
 }
 
 type Options struct {
+	// Events is the application-owned notification client.
+	Events          *event.Client
 	DatabaseDialect database.Dialect
 	Job             Job
 	Database        *sql.DB
@@ -60,6 +66,7 @@ func NewAppForJob(op *Options) *App {
 		Cache:              op.Cache,
 		container:          op.Container,
 		Logger:             op.Logger,
+		Events:             op.Events,
 		dispatch:           op.Dispatch,
 		extendVisibility:   op.ExtendVisibility,
 		schedule:           op.Schedule,

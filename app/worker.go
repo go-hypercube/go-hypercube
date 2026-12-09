@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/queue"
 )
 
@@ -18,7 +20,7 @@ const (
 // Worker starts op.Concurrency consumers for op.QueueName and blocks until ctx
 // ends and every consumer exits. Queue.Pop owns waiting and long-poll behavior;
 // the app does not add a second polling loop around an empty queue.
-func (app *App) Worker(ctx context.Context, op WorkerOptions) error {
+func (app *App) Worker(ctx context.Context, op WorkerOptions) (err error) {
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -29,11 +31,17 @@ func (app *App) Worker(ctx context.Context, op WorkerOptions) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if op.OnJobEvent != nil {
-		publish, drain := app.startJobObserver(op.QueueName, op.OnJobEvent)
-		op.OnJobEvent = publish
-		defer drain()
+	action := observation.Begin(ctx, app.Events(), "worker", func(meta event.Operation) any {
+		op.workerID = meta.ID
+		return WorkerEvent{Operation: meta, QueueName: op.QueueName}
+	})
+	defer action.End(ctx, &err)
+	originalHandler := op.ErrorHandler
+	op.ErrorHandler = func(cause error) {
+		_ = app.Events().Publish(ctx, WorkerErrorEvent{WorkerID: op.workerID, QueueName: op.QueueName, Error: observation.ErrorText(cause)})
+		originalHandler(cause)
 	}
+
 	errs := make([]error, op.Concurrency)
 	var wg sync.WaitGroup
 	for i := range op.Concurrency {
@@ -142,11 +150,8 @@ type WorkerOptions struct {
 	// to structured logging through app.Logger().
 	ErrorHandler func(err error)
 
-	// OnJobEvent observes deliveries on a separate goroutine. Calls are serial
-	// within this Worker call. Events are dropped when its buffer is full.
-	// Worker drains the buffer before returning, so callbacks should bound
-	// their own I/O. A nil callback disables observation.
-	OnJobEvent func(JobEvent)
+	// workerID connects deliveries and infrastructure errors to this invocation.
+	workerID string
 }
 
 // applyDefaults fills unset timeouts, nonpositive concurrency and backoff, and

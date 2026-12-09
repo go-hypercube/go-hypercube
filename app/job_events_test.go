@@ -1,16 +1,15 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/stretchr/testify/require"
@@ -103,12 +102,15 @@ func TestWorkerObservesDeliveryOutcomes(t *testing.T) {
 			require.NoError(t, q.Push(ctx, msg))
 
 			var got []JobEvent
+			_, listenErr := event.Subscribe[JobEvent](a.Events(), event.ListenerOptions{Name: "jobs"}, func(_ context.Context, e JobEvent) error { got = append(got, e); return nil })
+			require.NoError(t, listenErr)
+			t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
 			var workerErr error
 			err := a.Worker(ctx, WorkerOptions{
 				QueueName:    msg.QueueName,
-				OnJobEvent:   func(event JobEvent) { got = append(got, event) },
 				ErrorHandler: func(err error) { workerErr = err },
 			})
+			require.NoError(t, a.Events().Flush(t.Context()))
 			if tc.invalid {
 				require.ErrorIs(t, err, ErrUnknownVisibilityTimeout)
 				require.ErrorIs(t, workerErr, ErrUnknownVisibilityTimeout)
@@ -129,82 +131,60 @@ func TestWorkerObservesDeliveryOutcomes(t *testing.T) {
 				want.Time = got[i].Time
 				want.MessageID, want.QueueName, want.Namespace, want.JobName = msg.ID, msg.QueueName, msg.Namespace, msg.JobName
 				want.Attempt = attempt
+				want.ID, want.WorkerID, want.Duration = got[i].ID, got[i].WorkerID, got[i].Duration
+				require.NotEmpty(t, got[i].ID)
 				require.Equal(t, want, got[i])
 			}
 		})
 	}
 }
 
-func TestWorkerObserverDropsEventsWithoutDelayingSettlementAndDrains(t *testing.T) {
+// TestWorkerObserverDoesNotDelaySettlement verifies shared observers are explicitly drained.
+func TestWorkerObserverDoesNotDelaySettlement(t *testing.T) {
 	a, _ := newMockApp(t, "")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		q := &workerQueue{stop: cancel}
 		a.queue = q
-		var logs bytes.Buffer
-		a.logger = slog.New(slog.NewTextHandler(&logs, nil))
-		started := make(chan struct{})
-		release := make(chan struct{})
+		started, release := make(chan struct{}), make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
-		require.NoError(t, a.RegisterJob(plainJob{name: "run", handle: func(context.Context) error {
-			// Ensure the observer has consumed the first event before filling the buffer.
-			<-started
-			return nil
-		}}))
-		const eventsPerJob = 4
-		const jobs = jobEventBufferSize/eventsPerJob + 1
-		for range jobs {
-			require.NoError(t, a.Dispatch(ctx, "run", nil, job.DispatchConfig{}))
-		}
+		require.NoError(t, a.RegisterJob(plainJob{name: "run", handle: func(context.Context) error { <-started; return nil }}))
 		var events []JobEvent
-		done := make(chan error, 1)
-		go func() {
-			done <- a.Worker(ctx, WorkerOptions{QueueName: "default", OnJobEvent: func(event JobEvent) {
-				if len(events) == 0 {
-					close(started)
-					<-release
-				}
-				events = append(events, event)
-			}})
-		}()
-		<-ctx.Done() // workerQueue cancels after every job has been settled.
-		synctest.Wait()
-		require.Len(t, q.acked, jobs)
+		sub, err := event.Subscribe[JobEvent](a.Events(), event.ListenerOptions{Name: "slow", BufferSize: 2}, func(_ context.Context, e JobEvent) error {
+			if len(events) == 0 {
+				close(started)
+				<-release
+			}
+			events = append(events, e)
+			return nil
+		})
+		require.NoError(t, err)
+		require.NoError(t, q.Push(ctx, &queue.Message{ID: "job-1", QueueName: "default", Namespace: hostAppNamespace, JobName: "run", VisibilityTimeout: DefaultVisibilityTimeout}))
+		require.NoError(t, a.Worker(ctx, WorkerOptions{QueueName: "default"}))
+		require.Len(t, q.acked, 1)
 		require.Empty(t, events)
-		select {
-		case err := <-done:
-			t.Fatalf("Worker returned before the observer finished: %v", err)
-		default:
-		}
-
+		require.EqualValues(t, 1, sub.Stats().Dropped)
 		unblock()
-		require.NoError(t, <-done)
-		require.Len(t, events, jobEventBufferSize+1)
-		require.Contains(t, logs.String(), `msg="job observer events dropped"`)
-		require.Contains(t, logs.String(), fmt.Sprintf("count=%d", jobs*eventsPerJob-len(events)))
+		require.NoError(t, sub.Flush(t.Context()))
+		require.Len(t, events, 3)
+		require.NoError(t, a.Shutdown(t.Context()))
 	})
 }
 
-func TestWorkerObserverContinuesAfterCallbackPanic(t *testing.T) {
+// TestJobEventsObserveOrphanDelivery verifies malformed routing metadata remains observable.
+func TestJobEventsObserveOrphanDelivery(t *testing.T) {
 	a, _ := newMockApp(t, "")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	q := &workerQueue{stop: cancel}
-	a.queue = q
-	var logs bytes.Buffer
-	a.logger = slog.New(slog.NewTextHandler(&logs, nil))
-	require.NoError(t, a.RegisterJob(plainJob{name: "run", handle: func(context.Context) error { return nil }}))
-	require.NoError(t, a.Dispatch(ctx, "run", nil, job.DispatchConfig{}))
-	var kinds []JobEventKind
-	require.NoError(t, a.Worker(ctx, WorkerOptions{QueueName: "default", OnJobEvent: func(event JobEvent) {
-		if event.Kind == JobEventPopped {
-			panic("observer test")
-		}
-		kinds = append(kinds, event.Kind)
-	}}))
-	require.Len(t, q.acked, 1)
-	require.Equal(t, []JobEventKind{JobEventHandlerStarted, JobEventHandlerFinished, JobEventAcked}, kinds)
-	require.Contains(t, logs.String(), `msg="job observer panicked"`)
+	got := collectEvents[JobEvent](t, a, "orphans")
+	a.queue = &workerQueue{}
+	op := WorkerOptions{}
+	op.applyDefaults(a)
+	err := a.processMessageWithOptions(t.Context(), &queue.Message{ID: "orphan", Namespace: "", JobName: "missing", VisibilityTimeout: time.Minute}, op)
+	require.NoError(t, err)
+	require.NoError(t, a.Events().Flush(t.Context()))
+	require.Len(t, *got, 2)
+	require.Equal(t, JobEventPopped, (*got)[0].Kind)
+	require.Equal(t, JobEventDeadLettered, (*got)[1].Kind)
+	require.Empty(t, (*got)[0].Namespace)
 }
