@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/namespaced"
 	"github.com/go-hypercube/go-hypercube/seeder"
 	"github.com/google/uuid"
@@ -118,7 +120,12 @@ func (app *App) RunSeeder(ctx context.Context, namespace, name string, force boo
 	return app.runSeeder(ctx, namespace, s, force)
 }
 
+// runSeeder observes execution through claim release and history bookkeeping.
 func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder, force bool) (err error) {
+	action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any {
+		return seeder.Event{Operation: op, Namespace: namespace, Name: s.Name(), Force: force}
+	})
+	defer action.End(ctx, &err)
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -159,6 +166,7 @@ func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder
 			return fmt.Errorf("check run state of %q: %w", name, err)
 		}
 		if ran {
+			action.Skip()
 			return nil
 		}
 	}
@@ -166,6 +174,7 @@ func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder
 	if err := s.Run(ctx, seeder.NewAppForSeeder(
 		&seeder.Options{
 			Seeder:          s,
+			Events:          app.eventClient(namespace),
 			Database:        app.database,
 			DatabaseDialect: app.Dialect(),
 			Cache:           app.cache,

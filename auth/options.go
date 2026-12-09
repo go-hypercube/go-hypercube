@@ -16,6 +16,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/i18n"
 
 	"github.com/go-hypercube/go-hypercube/config"
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/ratelimiter"
 	"github.com/go-hypercube/go-hypercube/session"
 )
@@ -69,8 +70,8 @@ type Options struct {
 	AllowLogin func(context.Context, User) error
 	// BeforeRegister can reject registration before account creation.
 	BeforeRegister func(context.Context, IdentifierKind, string) error
-	// OnEvent receives authentication events without credentials.
-	OnEvent func(context.Context, Event)
+	// Events publishes safe auth metadata; nil disables standalone observation.
+	Events *event.Client
 	// Views overrides the built-in browser screens.
 	Views ViewRenderer
 	// Respond overrides structured HTTP responses.

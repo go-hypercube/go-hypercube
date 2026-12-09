@@ -90,10 +90,10 @@ func cloneOptions(o Options) Options {
 // now returns the configured clock in UTC at database timestamp precision.
 func (s *Service) now() time.Time { return sqltime.Normalize(s.options.Clock()) }
 
-// event emits an authentication event through the configured hook.
+// event publishes detached metadata after the authentication outcome is known.
 func (s *Service) event(ctx context.Context, name, userID, sessionID, method string) {
-	if s.options.OnEvent != nil {
-		s.options.OnEvent(ctx, Event{name, userID, sessionID, method, s.now()})
+	if s.options.Events != nil {
+		_ = s.options.Events.Publish(ctx, Event{name, userID, sessionID, method, s.now()})
 	}
 }
 

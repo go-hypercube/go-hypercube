@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/go-hypercube/go-hypercube/cmd"
+	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/internal/observation"
 )
 
 // RegisterCommand registers cmds under the framework's own reserved
@@ -63,7 +65,9 @@ func (app *App) registerCommandForNamespace(namespace string, cmds ...cmd.Comman
 // it returns whatever value and error the command's Run method produces,
 // letting commands hand back arbitrary results (e.g. a report struct, a
 // count, a generated ID) to the caller of RunCommand.
-func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (any, error) {
+func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (result any, err error) {
+	action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any { return cmd.Event{Operation: op, Namespace: namespace, Name: cmdName} })
+	defer action.End(ctx, &err)
 	if err := app.executionError(); err != nil {
 		return nil, err
 	}
@@ -79,6 +83,7 @@ func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (any,
 	return command.Run(ctx, cmd.NewAppForCmd(
 		&cmd.Options{
 			Cmd:             command,
+			Events:          app.eventClient(namespace),
 			Database:        app.database,
 			DatabaseDialect: app.Dialect(),
 			Cache:           app.cache,

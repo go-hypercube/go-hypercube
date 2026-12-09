@@ -94,9 +94,13 @@ func (app *App) Setup(ctx context.Context) error {
 	if !run {
 		return err
 	}
+	action := app.lifecycleAction(ctx, "setup")
+	defer app.recoverStartup(ctx, action)
 	if err := app.setup(ctx); err != nil {
+		action.Finish(ctx, err)
 		return app.failStartup(ctx, err)
 	}
+	action.Finish(ctx, nil)
 	app.finishLifecycle(phaseSetup)
 	return nil
 }
@@ -113,14 +117,16 @@ func (app *App) setup(ctx context.Context) error {
 			return err
 		}
 		app.started = append(app.started, p)
-		registration, err := p.Register(ctx, app.forPlugin(p))
-		if err != nil {
-			return fmt.Errorf("register plugin %q: %w", p.Name(), err)
-		}
-		if registration == nil {
-			return fmt.Errorf("register plugin %q: %w", p.Name(), ErrInvalidRegistration)
-		}
-		if err := app.registerPluginComponents(p.Name(), registration); err != nil {
+		if err := app.runPluginAction(ctx, p, "register", func() error {
+			registration, err := p.Register(ctx, app.forPlugin(p))
+			if err != nil {
+				return fmt.Errorf("register plugin %q: %w", p.Name(), err)
+			}
+			if registration == nil {
+				return fmt.Errorf("register plugin %q: %w", p.Name(), ErrInvalidRegistration)
+			}
+			return app.registerPluginComponents(p.Name(), registration)
+		}); err != nil {
 			return err
 		}
 	}
@@ -150,17 +156,24 @@ func (app *App) Boot(ctx context.Context) error {
 	if !run {
 		return err
 	}
+	action := app.lifecycleAction(ctx, "boot")
+	defer app.recoverStartup(ctx, action)
 	for _, p := range app.plugins {
 		if err := ctx.Err(); err != nil {
+			action.Finish(ctx, err)
 			return app.failStartup(ctx, err)
 		}
-		if err := p.Boot(ctx, app.forPlugin(p)); err != nil {
-			return app.failStartup(ctx, fmt.Errorf("boot plugin %q: %w", p.Name(), err))
+		if err := app.runPluginAction(ctx, p, "boot", func() error { return p.Boot(ctx, app.forPlugin(p)) }); err != nil {
+			cause := fmt.Errorf("boot plugin %q: %w", p.Name(), err)
+			action.Finish(ctx, cause)
+			return app.failStartup(ctx, cause)
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		action.Finish(ctx, err)
 		return app.failStartup(ctx, err)
 	}
+	action.Finish(ctx, nil)
 	app.finishLifecycle(phaseBooted)
 	return nil
 }
@@ -175,6 +188,7 @@ func (app *App) failStartup(ctx context.Context, cause error) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultShutdownTimeout)
 	defer cancel()
 	cleanupErr := app.cleanupPlugins(cleanupCtx)
+	cleanupErr = errors.Join(cleanupErr, app.events.Close(cleanupCtx))
 	app.stateMu.Lock()
 	app.shutdownErr = cleanupErr
 	startupErr := errors.Join(cause, cleanupErr)
@@ -194,22 +208,36 @@ func (app *App) Shutdown(ctx context.Context) error {
 	if !run {
 		return err
 	}
+	action := app.lifecycleAction(ctx, "shutdown")
 	err = app.cleanupPlugins(ctx)
+	action.Finish(ctx, err)
+	err = errors.Join(err, app.events.Close(ctx))
 	app.stateMu.Lock()
 	app.shutdownErr = err
 	app.stateMu.Unlock()
 	app.finishLifecycle(phaseStopped)
+	var panicked *pluginCleanupPanicError
+	if errors.As(err, &panicked) {
+		panic(panicked.value)
+	}
 	return err
 }
 
 // cleanupPlugins invokes shutdown hooks in reverse registration order and joins
 // all hook errors with any context error. Hooks must honor ctx.
 func (app *App) cleanupPlugins(ctx context.Context) error {
+	owners := make([]string, 0, len(app.plugins))
+	for _, p := range app.plugins {
+		owners = append(owners, p.Name())
+	}
+	if err := app.events.CloseOwners(ctx, owners...); err != nil {
+		return fmt.Errorf("stop plugin event listeners: %w", err)
+	}
 	var errs []error
 	for i := len(app.started) - 1; i >= 0; i-- {
 		p := app.started[i]
 		if hook, ok := p.(plugin.Shutdowner); ok {
-			if err := hook.Shutdown(ctx, app.forPlugin(p)); err != nil {
+			if err := app.runPluginCleanup(ctx, p, hook); err != nil {
 				errs = append(errs, fmt.Errorf("shutdown plugin %q: %w", p.Name(), err))
 			}
 		}

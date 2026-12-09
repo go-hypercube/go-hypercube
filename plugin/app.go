@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/scheduler"
@@ -24,6 +25,9 @@ type App struct {
 
 	Logger *slog.Logger
 
+	// Events shares the application bus under this execution scope's namespace.
+	Events *event.Client
+
 	container          *container.ServiceContainer
 	dispatch           func(context.Context, string, []byte, job.DispatchConfig) error
 	schedule           func(string, func(context.Context) error, scheduler.JobConfig) error
@@ -33,6 +37,8 @@ type App struct {
 }
 
 type Options struct {
+	// Events is the application-owned notification client.
+	Events          *event.Client
 	DatabaseDialect database.Dialect
 	Plugin          Plugin
 	Database        *sql.DB
@@ -59,6 +65,7 @@ func NewAppForPlugin(op *Options) *App {
 		Cache:              op.Cache,
 		container:          op.Container,
 		Logger:             op.Logger,
+		Events:             op.Events,
 		dispatch:           op.Dispatch,
 		schedule:           op.Schedule,
 		scheduleDispatch:   op.ScheduleDispatch,

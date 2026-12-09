@@ -10,6 +10,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/cmd"
 	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
@@ -47,6 +48,9 @@ type App struct {
 	services *container.ServiceContainer
 
 	logger *slog.Logger
+
+	// events owns all event listener workers and their shutdown.
+	events *event.Bus
 
 	// stateMu protects lifecycle state and component registrations; callbacks run unlocked.
 	stateMu sync.Mutex
@@ -86,7 +90,14 @@ func New(op *Options) (*App, error) {
 			return nil, err
 		}
 	}
+	eventOptions := op.EventOptions
+	eventOptions.Logger = op.Logger
+	events, err := event.New(eventOptions)
+	if err != nil {
+		return nil, err
+	}
 	application := &App{
+		events:    events,
 		config:    op.Config,
 		database:  op.Database,
 		dialect:   op.DatabaseDialect,
@@ -114,6 +125,8 @@ func (app *App) Sessions() *session.Provider { return Resolve[*session.Provider]
 func (app *App) Translator() *i18n.Translator { return Resolve[*i18n.Translator](app) }
 
 type Options struct {
+	// EventOptions configures listener defaults; Logger is supplied by the app.
+	EventOptions event.Options
 	// Translator optionally overrides built-in catalogs and the default locale.
 	Translator *i18n.Translator
 	// Sessions optionally selects shared session storage and token behavior.

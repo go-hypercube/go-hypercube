@@ -17,6 +17,7 @@ func (app *App) forJob(j job.Job, msg *queue.Message, extendVisibility func(cont
 	namespace := msg.Namespace
 	return job.NewAppForJob(&job.Options{
 		Job:              j,
+		Events:           app.eventClient(namespace),
 		Database:         app.database,
 		DatabaseDialect:  app.Dialect(),
 		Cache:            app.cache,

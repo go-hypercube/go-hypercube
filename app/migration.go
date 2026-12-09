@@ -142,7 +142,9 @@ func (app *App) deleteAppliedMigrationRecord(ctx context.Context, namespace, nam
 // applying any migration along the way fails — in which case migrations
 // before the failure remain applied and the caller should inspect the
 // error to decide whether to retry or roll back manually.
-func (app *App) RunMigrationsUpTo(ctx context.Context, namespace, target string) error {
+func (app *App) RunMigrationsUpTo(ctx context.Context, namespace, target string) (err error) {
+	ctx, batch := app.beginMigrationBatch(ctx, "RunMigrationsUpTo", namespace, "up", target)
+	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -165,7 +167,7 @@ func (app *App) RunMigrationsUpTo(ctx context.Context, namespace, target string)
 			continue
 		}
 
-		if err := app.dbStore().ApplyMigration(ctx, namespace, m.MigrationName, m.Up); err != nil {
+		if err := app.runMigration(ctx, namespace, m, "up"); err != nil {
 			return fmt.Errorf("apply %q/%q: %w", namespace, m.MigrationName, err)
 		}
 	}
@@ -185,7 +187,9 @@ func (app *App) RunMigrationsUpTo(ctx context.Context, namespace, target string)
 // unregistered, or if reverting any migration fails —
 // in which case migrations before the failure remain reverted and the
 // caller should inspect the error before retrying.
-func (app *App) RunMigrationsDownTo(ctx context.Context, namespace, target string) error {
+func (app *App) RunMigrationsDownTo(ctx context.Context, namespace, target string) (err error) {
+	ctx, batch := app.beginMigrationBatch(ctx, "RunMigrationsDownTo", namespace, "down", target)
+	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -239,7 +243,9 @@ func indexOfMigration(ordered []*migration.Migration, migrationName string) int 
 //
 // Returns the first error encountered from RunMigrationsUpTo, leaving
 // namespaces migrated so far in their newly-applied state.
-func (app *App) MigrateAllUp(ctx context.Context) error {
+func (app *App) MigrateAllUp(ctx context.Context) (err error) {
+	ctx, batch := app.beginMigrationBatch(ctx, "MigrateAllUp", "", "up", "")
+	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -300,7 +306,9 @@ func (app *App) migrateNamespaceUpToLatest(ctx context.Context, namespace string
 //
 // A missing registration anywhere in history aborts teardown before the first
 // rollback. An execution error leaves earlier successful rollbacks committed.
-func (app *App) MigrateAllDown(ctx context.Context) error {
+func (app *App) MigrateAllDown(ctx context.Context) (err error) {
+	ctx, batch := app.beginMigrationBatch(ctx, "MigrateAllDown", "", "down", "")
+	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -335,7 +343,9 @@ func (app *App) MigrateAllDown(ctx context.Context) error {
 // steps do nothing. Databases with implicit DDL commits cannot provide atomic DDL.
 // Call App.AppliedMigrations to inspect the currently applied migrations before
 // choosing how many steps to roll back; the most recently applied appear first.
-func (app *App) RollbackSteps(ctx context.Context, namespace string, steps int) error {
+func (app *App) RollbackSteps(ctx context.Context, namespace string, steps int) (err error) {
+	ctx, batch := app.beginMigrationBatch(ctx, "RollbackSteps", namespace, "down", "")
+	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
 	if err := app.executionError(); err != nil {
 		return err
 	}
@@ -369,7 +379,7 @@ func (app *App) revertApplied(ctx context.Context, registry namespaced.Namespace
 	}
 	for _, entry := range entries {
 		m := byKey[key{entry.Namespace, entry.Name}]
-		if err := app.dbStore().RevertMigration(ctx, entry.Namespace, entry.Name, m.Down); err != nil {
+		if err := app.runMigration(ctx, entry.Namespace, m, "down"); err != nil {
 			return fmt.Errorf("revert %q/%q: %w", entry.Namespace, entry.Name, err)
 		}
 	}
