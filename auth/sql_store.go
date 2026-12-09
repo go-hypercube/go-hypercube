@@ -80,7 +80,7 @@ func (s *SQLStore) Cleanup(ctx context.Context, now time.Time) error {
 		q := r.(*sqlRepository)
 		// Used refresh tokens remain until their family's absolute expiry, so reuse
 		// remains detectable even after subsequent rotations.
-		for _, table := range []string{"tokens", "challenges", "rates"} {
+		for _, table := range []string{"tokens", "challenges"} {
 			if _, e := q.exec("DELETE FROM auth_"+table+" WHERE expires_at <= "+q.dialect.Placeholder(1), sqltime.Value(q.dialect, now)); e != nil {
 				return e
 			}
@@ -336,18 +336,6 @@ func (r *sqlRepository) SaveChallenge(v Challenge) error {
 func (r *sqlRepository) DeleteChallenge(id string) error {
 	_, e := r.exec("DELETE FROM auth_challenges WHERE id="+r.dialect.Placeholder(1), id)
 	return e
-}
-
-// GetRate loads the rate bucket by its record ID.
-func (r *sqlRepository) GetRate(id string) (RateBucket, error) {
-	var v RateBucket
-	err := r.tx.QueryRowContext(r.ctx, "SELECT id,attempt_count,expires_at FROM auth_rates WHERE id="+r.dialect.Placeholder(1), id).Scan(&v.ID, &v.Count, sqltime.Scan(&v.ExpiresAt))
-	return v, notFound(err)
-}
-
-// SaveRate persists the rate bucket within the transaction.
-func (r *sqlRepository) SaveRate(v RateBucket) error {
-	return r.upsert("rates", []string{"id", "attempt_count", "expires_at"}, v.ID, v.Count, v.ExpiresAt)
 }
 
 // DeleteRecoveries removes all recovery codes owned by an account.

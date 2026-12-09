@@ -171,13 +171,6 @@ func exerciseSQLRepository(t *testing.T, store *SQLStore) {
 		require.NoError(t, r.DeleteChallenge(challenge.ID))
 		require.NoError(t, r.DeleteChallenge(challenge.ID))
 
-		bucket := RateBucket{ID: digest("rate:" + userID), Count: 1, ExpiresAt: instant}
-		require.NoError(t, r.SaveRate(bucket))
-		bucket.Count = 2
-		require.NoError(t, r.SaveRate(bucket))
-		loadedBucket, err := r.GetRate(bucket.ID)
-		require.NoError(t, err)
-		require.Equal(t, RateBucket{bucket.ID, 2, normalized}, loadedBucket)
 		require.NoError(t, r.DeleteIdentifier(identifier.ID))
 		require.NoError(t, r.DeleteIdentifier(identifier.ID))
 		_, err = r.GetIdentifier(identifier.ID)
@@ -200,14 +193,14 @@ func exerciseSQLRepository(t *testing.T, store *SQLStore) {
 	require.Error(t, err)
 	rollback := errors.New("rollback test")
 	err = store.Transact(ctx, func(r Repository) error {
-		if err := r.SaveRate(RateBucket{ID: "rollback:" + userID, ExpiresAt: instant}); err != nil {
+		if err := r.SaveChallenge(Challenge{ID: "rollback:" + userID, Purpose: "test", Payload: `{}`, ExpiresAt: instant}); err != nil {
 			return err
 		}
 		return rollback
 	})
 	require.ErrorIs(t, err, rollback)
 	must(t, store.Transact(ctx, func(r Repository) error {
-		_, err := r.GetRate("rollback:" + userID)
+		_, err := r.GetChallenge("rollback:" + userID)
 		require.ErrorIs(t, err, ErrNotFound)
 		return nil
 	}))
@@ -226,7 +219,6 @@ func exerciseSQLCleanup(t *testing.T, store *SQLStore, userID string, now time.T
 			require.NoError(t, r.SaveGrant(Grant{ID: id, UserID: userID, Kind: BearerGuard, Method: "test", CreatedAt: now, AuthenticatedAt: now, ExpiresAt: deadline}))
 			require.NoError(t, r.SaveToken(Token{ID: id, GrantID: id, Kind: "refresh", ExpiresAt: deadline, UsedAt: &now}))
 			require.NoError(t, r.SaveChallenge(Challenge{ID: id, Purpose: "test", Payload: `{}`, ExpiresAt: deadline}))
-			require.NoError(t, r.SaveRate(RateBucket{ID: id, ExpiresAt: deadline}))
 		}
 		return nil
 	}))
@@ -236,8 +228,7 @@ func exerciseSQLCleanup(t *testing.T, store *SQLStore, userID string, now time.T
 			_, grantErr := r.GetGrant(id)
 			_, tokenErr := r.GetToken(id)
 			_, challengeErr := r.GetChallenge(id)
-			_, rateErr := r.GetRate(id)
-			for _, err := range []error{grantErr, tokenErr, challengeErr, rateErr} {
+			for _, err := range []error{grantErr, tokenErr, challengeErr} {
 				if i < 2 {
 					require.ErrorIs(t, err, ErrNotFound)
 				} else {

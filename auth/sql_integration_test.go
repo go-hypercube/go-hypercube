@@ -72,6 +72,7 @@ func TestSQLIntegration(t *testing.T) {
 			store, e := NewSQLStore(db, test.dialect)
 			must(t, e)
 			t.Run("repository", func(t *testing.T) { exerciseSQLRepository(t, store) })
+			t.Run("rate limiter", func(t *testing.T) { exerciseAuthSQLRateLimits(t, store) })
 			clock := &testClock{}
 			clock.micros.Store(time.Now().UnixMicro())
 			messages := make(chan Message, 64)
@@ -79,6 +80,7 @@ func TestSQLIntegration(t *testing.T) {
 			options.Phone = true
 			options.MFA = MFAOptional
 			options.Clock = clock.Now
+			options.NewRateLimiter = memoryRateLimiterFactory(clock.Now)
 			options.Hasher = fastHasher{}
 			options.Keys = map[string][]byte{"test": []byte(strings.Repeat("k", 32))}
 			options.ActiveKey = "test"

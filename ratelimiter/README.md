@@ -110,7 +110,20 @@ The sibling driver modules currently use a local `replace` directive while the
 new core package is unreleased. Publish core first, then pin its version and
 remove those local replacements before publishing the drivers.
 
+## Framework consumers
+
+Auth uses this interface for its IP, identifier, MFA enrollment, and send budgets.
+Supply `auth.Options.NewRateLimiter(namespace, policy)` using your selected driver;
+auth constructs reusable instances and performs admissions outside its retryable
+transactions. The application owns migrations and periodic driver cleanup.
+See [auth rate limiting](../auth/README.md#rate-limiting) for policies and setup.
+
 ## Running the backend test matrix
+
+Core tests and the auth example currently require sibling checkouts of
+`hypercube-ratelimiter-memory` and `hypercube-ratelimiter-sql`, referenced by the
+core module's development replacements. CI checks out that layout for tests and
+lint. Pin published driver versions and remove those replacements before release.
 
 Use environment variables to opt into live services; no flags, Docker lifecycle
 commands, or custom test runner are required. Memory and temporary-file SQLite

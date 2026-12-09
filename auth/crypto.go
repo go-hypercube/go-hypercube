@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/mail"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -251,6 +250,3 @@ func (s *Service) decrypt(value, purpose string) (string, error) {
 	}
 	return string(plain), nil
 }
-
-// fixedWindow identifies the minute containing a millisecond timestamp.
-func fixedWindow(now int64) string { return strconv.FormatInt(now/60000, 10) }

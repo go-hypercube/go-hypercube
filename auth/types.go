@@ -155,16 +155,6 @@ type Challenge struct {
 	Attempts int
 }
 
-// RateBucket counts shared authentication attempts in a bounded window.
-type RateBucket struct {
-	// ID is the derived rate-limit key.
-	ID string
-	// Count records attempts within the window.
-	Count int
-	// ExpiresAt ends the window.
-	ExpiresAt time.Time
-}
-
 // Principal describes an authenticated account and its authoritative grant.
 type Principal struct {
 	// UserID identifies the authenticated account.
@@ -328,10 +318,6 @@ type Repository interface {
 	DeleteChallenge(string) error
 	// DeleteChallenges removes all pending challenges owned by an account.
 	DeleteChallenges(string) error
-	// GetRate loads the rate bucket by its record ID.
-	GetRate(string) (RateBucket, error)
-	// SaveRate persists the rate bucket within the transaction.
-	SaveRate(RateBucket) error
 }
 
 // Store executes serializable transactions. It may retry callbacks: callbacks

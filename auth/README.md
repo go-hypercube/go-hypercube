@@ -29,6 +29,15 @@ if err != nil {
 }
 options.UI = true
 options.LoginRedirect = "/auth/account"
+var limiters []*sqllimit.Limiter
+options.NewRateLimiter = func(namespace string, policy ratelimiter.Policy) (ratelimiter.Limiter, error) {
+    limiter, err := sqllimit.New(application.DB(), sqllimit.Dialect(application.Dialect()), policy, namespace)
+    if err != nil {
+        return nil, err
+    }
+    limiters = append(limiters, limiter)
+    return limiter, nil
+}
 authentication, err := auth.New(options)
 if err != nil {
     return err
@@ -40,6 +49,12 @@ if err := application.UsePlugin(authentication); err != nil {
 
 Apply migrations with the existing application migration lifecycle
 (`Setup`, then `MigrateAllUp`). Serving traffic does not automatically migrate.
+The factory above uses `sqllimit` for
+`github.com/go-hypercube/hypercube-ratelimiter-sql` and `ratelimiter` for the
+framework's `ratelimiter` package. `Setup` constructs the four limiters. During
+deployment migration, also call `limiters[0].Migrate(ctx)` with a bounded context;
+all SQL limiter instances share one schema. The runnable example's `-migrate`
+command installs both schemas.
 Default SQL storage supports PostgreSQL, MySQL/InnoDB, and SQLite. Enable SQLite
 foreign keys and use WAL, a busy timeout, and `_txlock=immediate` with the
 `mattn/go-sqlite3` driver.
@@ -55,7 +70,8 @@ go run ./examples/auth
 
 The example enables the bundled forms at `/auth/login`, `/auth/register`,
 `/auth/password/reset`, and `/auth/account`. Its memory cache is for local
-development; production instances should share a session cache.
+development; production instances should share a session cache. Its rate limits
+use SQL and are shared by instances using the same database and namespaces.
 
 ## Protect routes and consume users
 
@@ -132,6 +148,43 @@ Recovery codes are shown once, stored as hashes, and consumed atomically.
 Disabling the enrollment feature does not bypass an already-enrolled factor.
 Lost passwords do not remove MFA. Recovery without any remaining factor belongs
 to an application-defined support process.
+
+## Rate limiting
+
+`Options.NewRateLimiter` is required for both plugin and standalone services.
+Auth constructs each rule once per service and calls the returned
+`ratelimiter.Limiter` with cost one:
+
+| Namespace | Policy |
+| --- | --- |
+| `auth/ip` | `IPAttempts` per epoch-aligned minute |
+| `auth/identifier` | `IdentifierAttempts` per epoch-aligned minute |
+| `auth/mfa-enroll` | `ChallengeAttempts` per epoch-aligned minute, per account |
+| `auth/resend` | One send per `ResendCooldown`, measured from the last admitted send |
+
+Registration, login, recovery, OAuth/native starts, and password confirmation
+share the appropriate IP and identity budgets. Identifier changes also share
+an account-wide send cooldown, and destination cooldowns apply across registration,
+recovery, and identifier changes. Failed proofs retain their separate,
+transactional per-challenge attempt counters.
+
+Supply a factory for the existing SQL, Redis, Valkey, or memory driver and
+preserve the requested namespace and policy. Prefix namespaces to isolate
+applications sharing a backend. Shared drivers use their backend clock;
+`Options.Clock` governs authentication records and proofs. Memory factories must
+reuse instances per namespace and policy to share budgets across services, and
+can use the driver's injectable clock for deterministic tests.
+
+Admission happens outside retryable auth transactions, with the caller's context
+and a maximum of five seconds per check. Denials return `ErrRateLimited` and
+HTTP 429. Backend errors stop the operation and preserve the underlying error.
+Auth never retries admissions or refunds admitted quota after a later failure.
+
+The application owns driver migrations, connections, and periodic
+`DeleteExpired(ctx)` calls; `Service.Cleanup` prunes auth records only.
+The example runs an hourly limiter cleanup worker with bounded operations and
+cancels and joins it before closing the database. Rate counts must be between
+one and one billion; `ResendCooldown` must be whole microseconds from 1us to 24h.
 
 ## API routes
 
@@ -271,7 +324,8 @@ go test ./auth -run TestSQLIntegration -v \
 
 Alternatively set `POSTGRES_DSN` and `MYSQL_DSN`.
 Database integration tests require databases without existing auth tables.
-They create and remove only their own auth tables and leave containers running.
+They create and remove only their own auth tables and limiter rows, leave the
+shared limiter schema installed, and leave containers running.
 Unit/protocol tests use SQLite, deterministic clocks, and local signed OIDC
 test servers; production Google/Apple credentials are not needed.
 
@@ -337,3 +391,5 @@ The development `001_auth` migration defines this schema for fresh installations
 Recreate existing development auth tables and reset the corresponding auth
 migration history before applying it. There is no conversion of the previous
 integer datetime schema, and store construction never changes or resets tables.
+Auth no longer creates `auth_rates`; rate state belongs to the selected limiter
+driver, so recreate development schemas when switching from the old rate buckets.

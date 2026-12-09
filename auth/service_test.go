@@ -60,6 +60,7 @@ func newFixture(t *testing.T, configure func(*Options)) *fixture {
 	o := DefaultOptions()
 	o.Phone = true
 	o.Clock = clock.Now
+	o.NewRateLimiter = memoryRateLimiterFactory(func() time.Time { return o.Clock() })
 	o.Hasher = fastHasher{}
 	o.Keys = map[string][]byte{"one": []byte(strings.Repeat("k", 32))}
 	o.ActiveKey = "one"
