@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	rl "github.com/go-hypercube/go-hypercube/ratelimiter"
 	"github.com/go-hypercube/go-hypercube/web"
 )
@@ -65,7 +67,7 @@ func RateLimit(o RateLimitOptions) (web.Middleware, error) {
 				}
 				c.Response.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
 			}
-			return web.Abort(http.StatusTooManyRequests, "rate limit exceeded")
+			return web.AbortLocalized(http.StatusTooManyRequests, i18n.Message{ID: "web.rate_limit_exceeded"})
 		}
 	}, nil
 }

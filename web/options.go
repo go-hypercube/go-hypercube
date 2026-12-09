@@ -18,6 +18,9 @@ import (
 // Start from DefaultOptions when supplying a complete configuration with WithOptions.
 // The server validates options during preparation, before accepting requests.
 type Options struct {
+	// LocaleResolver optionally selects a language before routing. Empty, invalid,
+	// or unsupported results fall through to Accept-Language and the default.
+	LocaleResolver                                                             func(*http.Request) string
 	Address                                                                    string
 	ReadHeaderTimeout, ReadTimeout, WriteTimeout, IdleTimeout, ShutdownTimeout time.Duration
 	MaxBodyBytes                                                               int64

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/web"
 	"github.com/go-hypercube/go-hypercube/web/internal/requeststate"
 )
@@ -62,7 +64,7 @@ func Throttle(options ThrottleOptions) (web.Middleware, error) {
 					}
 					c.Response.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
 				}
-				return web.Abort(http.StatusServiceUnavailable, "server capacity exceeded")
+				return web.AbortLocalized(http.StatusServiceUnavailable, i18n.Message{ID: "web.capacity_exceeded"})
 			}
 			release := func() { <-t.active }
 			if state := requeststate.FromContext(c.Request.Context()); state != nil {

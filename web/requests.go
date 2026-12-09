@@ -15,6 +15,8 @@ var ErrHandlersRunning = errors.New("HTTP handlers still running; application cl
 // requestTracker joins handlers even after http.Server.Close, which closes
 // connections but does not wait for their handlers to return.
 type requestTracker struct {
+	// reject responds using immutable services after admission has stopped.
+	reject   http.Handler
 	mu       sync.Mutex
 	active   int
 	stopping bool
@@ -28,7 +30,11 @@ func (t *requestTracker) wrap(next http.Handler) http.Handler {
 		t.mu.Lock()
 		if t.stopping {
 			t.mu.Unlock()
-			http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
+			if t.reject != nil {
+				t.reject.ServeHTTP(w, r)
+			} else {
+				http.Error(w, "Server shutting down", http.StatusServiceUnavailable)
+			}
 			return
 		}
 		t.active++

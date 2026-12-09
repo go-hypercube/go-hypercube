@@ -13,12 +13,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/session"
 )
 
 // Options configures first-party authentication; start with DefaultOptions.
 type Options struct {
+	// Translator configures standalone services; plugin services inherit the application translator.
+	Translator *i18n.Translator
 	// Sessions stores API data under authenticated grant IDs; the plugin defaults to app.Sessions().
 	Sessions *session.Provider
 	// AccessTokens optionally issues JWT or custom access credentials. Refresh tokens remain opaque.

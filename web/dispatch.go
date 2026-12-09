@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/web/internal/requeststate"
 	"github.com/gorilla/csrf"
 )
@@ -29,6 +31,10 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 		routes.ServeHTTP(c.Response, c.Request)
 		return nil
 	}, s.beforeRouting)
+	localized := func(c *Context) error {
+		s.localizeRequest(c)
+		return early(c)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		rw := &responseWriter{ResponseWriter: w}
@@ -57,7 +63,7 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 			}
 			c.Logger().Info("HTTP request", "method", r.Method, "path", r.URL.Path, "status", status, "duration", time.Since(started))
 		}()
-		if err := invoke(early, c); err != nil {
+		if err := invoke(localized, c); err != nil {
 			s.render(c, err)
 		}
 	})
@@ -66,8 +72,10 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 // routeRequests applies browser method overrides and ServeMux matching. Existing
 // global, group, and route middleware remains inside this routing stage.
 func (s *Server) routeRequests(mux *http.ServeMux, patterns map[string]*Route) http.Handler {
-	notFound := chain(func(*Context) error { return Abort(http.StatusNotFound, "Not Found") }, s.middleware)
-	notAllowed := chain(func(*Context) error { return Abort(http.StatusMethodNotAllowed, "Method Not Allowed") }, s.middleware)
+	notFound := chain(func(*Context) error { return AbortLocalized(http.StatusNotFound, i18n.Message{ID: "web.not_found"}) }, s.middleware)
+	notAllowed := chain(func(*Context) error {
+		return AbortLocalized(http.StatusMethodNotAllowed, i18n.Message{ID: "web.method_not_allowed"})
+	}, s.middleware)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if kind == "application/x-www-form-urlencoded" || kind == "multipart/form-data" {

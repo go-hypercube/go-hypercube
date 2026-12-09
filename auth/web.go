@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/internal/sqltime"
 	"github.com/go-hypercube/go-hypercube/web"
 )
@@ -141,6 +143,7 @@ func (p *Plugin) RegisterRoutes(root *web.Router) error {
 // endpoint dispatches an auth action through the selected transport guard.
 func (s *Service) endpoint(guard Guard, action string) web.Handler {
 	return func(c *web.Context) error {
+		b := viewBuilder{c: c}
 		c.Response.Header().Set("Cache-Control", "no-store")
 		c.Response.Header().Set("Referrer-Policy", "no-referrer")
 		var input requestInput
@@ -258,7 +261,7 @@ func (s *Service) endpoint(guard Guard, action string) web.Handler {
 					// Commit a document before leaving the origin: Chromium applies
 					// the submitting form's form-action policy to HTTP redirects.
 					c.Response.Header().Set("Refresh", "0;url="+start.URL)
-					return s.render(c, ViewData{Title: "Continue signing in", Links: []ViewLink{{"Continue to provider", start.URL}}})
+					return b.render(s, 200, ViewData{Title: b.text("auth.ui.continue_signing_in"), Links: []ViewLink{{b.text("auth.ui.continue_to_provider"), start.URL}}})
 				}
 				return c.Redirect(http.StatusSeeOther, start.URL)
 			}
@@ -274,7 +277,7 @@ func (s *Service) endpoint(guard Guard, action string) web.Handler {
 		case "native_complete":
 			data, e = s.CompleteNative(ctx, input.Challenge, input.IDToken, input.Code)
 		default:
-			return web.Abort(404, "not found")
+			return web.AbortLocalized(404, i18n.Message{ID: "web.not_found"})
 		}
 		if e != nil {
 			return s.respondError(c, guard, e)
@@ -289,14 +292,14 @@ func (s *Service) endpoint(guard Guard, action string) web.Handler {
 				}
 			}
 			if guard == SessionGuard && s.options.UI {
-				return s.render(c, ViewData{Title: "Save your recovery codes", Notice: "Keep these codes somewhere safe. Each code works once. They will not be shown again.", Codes: result.RecoveryCodes, Links: []ViewLink{{"Continue", s.options.LoginRedirect}}})
+				return b.render(s, 200, ViewData{Title: b.text("auth.ui.save_recovery_codes"), Notice: b.text("auth.ui.recovery_codes_notice"), Codes: result.RecoveryCodes, Links: []ViewLink{{b.text("auth.ui.continue"), s.options.LoginRedirect}}})
 			}
 		}
 		if codes, ok := data.([]string); ok && guard == SessionGuard && s.options.UI {
-			return s.render(c, ViewData{Title: "Save your recovery codes", Codes: codes, Links: []ViewLink{{"Account", s.options.WebPrefix + "/account"}}})
+			return b.render(s, 200, ViewData{Title: b.text("auth.ui.save_recovery_codes"), Codes: codes, Links: []ViewLink{{b.text("auth.ui.account"), s.options.WebPrefix + "/account"}}})
 		}
 		if guard == SessionGuard && s.options.UI && c.Request.Method != http.MethodGet {
-			return s.render(c, ViewData{Title: "Done", Notice: "Your request is complete. Security changes may require you to sign in again.", Links: []ViewLink{{"Account", s.options.WebPrefix + "/account"}, {"Sign in", s.options.WebPrefix + "/login"}}})
+			return b.render(s, 200, ViewData{Title: b.text("auth.ui.done"), Notice: b.text("auth.ui.request_complete"), Links: []ViewLink{{b.text("auth.ui.account"), s.options.WebPrefix + "/account"}, {b.text("auth.ui.sign_in"), s.options.WebPrefix + "/login"}}})
 		}
 		if data == nil {
 			data = map[string]bool{"ok": true}
@@ -316,30 +319,35 @@ func (s *Service) respond(c *web.Context, status int, data any) error {
 
 // respondError maps auth errors to transport-appropriate responses.
 func (s *Service) respondError(c *web.Context, guard Guard, e error) error {
-	status, code, message := 500, "unavailable", "Authentication is temporarily unavailable."
+	b := viewBuilder{c: c}
+	status, code, messageID := 500, "unavailable", "auth.error.unavailable"
 	switch {
 	case errors.Is(e, ErrInvalidCredentials):
-		status, code, message = 401, "invalid_credentials", "The credentials could not be verified."
+		status, code, messageID = 401, "invalid_credentials", "auth.error.invalid_credentials"
 	case errors.Is(e, ErrUnauthenticated):
-		status, code, message = 401, "unauthenticated", "Sign in to continue."
+		status, code, messageID = 401, "unauthenticated", "auth.error.unauthenticated"
 	case errors.Is(e, ErrInvalidChallenge):
-		status, code, message = 400, "invalid_challenge", "The code could not be verified. Request a new code if it has expired."
+		status, code, messageID = 400, "invalid_challenge", "auth.error.invalid_challenge"
 	case errors.Is(e, ErrRateLimited):
-		status, code, message = 429, "rate_limited", "Too many attempts. Try again later."
+		status, code, messageID = 429, "rate_limited", "auth.error.rate_limited"
 		c.Response.Header().Set("Retry-After", "60")
 	case errors.Is(e, ErrForbidden):
-		status, code, message = 403, "forbidden", "Additional verification is required."
+		status, code, messageID = 403, "forbidden", "auth.error.forbidden"
 	case errors.Is(e, ErrLastMethod):
-		status, code, message = 409, "last_login_method", "Add another login method before removing this one."
+		status, code, messageID = 409, "last_login_method", "auth.error.last_login_method"
 	case errors.Is(e, ErrConflict):
-		status, code, message = 409, "conflict", "This login method is already in use."
+		status, code, messageID = 409, "conflict", "auth.error.conflict"
 	case errors.Is(e, ErrInvalidInput):
-		status, code, message = 422, "invalid_input", "Check the supplied information. Passwords must contain 15–128 characters."
+		status, code, messageID = 422, "invalid_input", "auth.error.invalid_input"
 	case errors.Is(e, ErrDisabled), errors.Is(e, ErrNotFound):
-		status, code, message = 404, "not_found", "Not found."
+		status, code, messageID = 404, "not_found", "auth.error.not_found"
+	}
+	message, translationErr := c.T(i18n.Message{ID: messageID})
+	if translationErr != nil {
+		return translationErr
 	}
 	if guard == SessionGuard && s.options.UI && s.options.Respond == nil {
-		return s.renderStatus(c, status, ViewData{Title: "Unable to continue", Notice: message, Links: []ViewLink{{"Sign in", s.options.WebPrefix + "/login"}, {"Account", s.options.WebPrefix + "/account"}}})
+		return b.render(s, status, ViewData{Title: b.text("auth.ui.unable_to_continue"), Notice: message, Links: []ViewLink{{b.text("auth.ui.sign_in"), s.options.WebPrefix + "/login"}, {b.text("auth.ui.account"), s.options.WebPrefix + "/account"}}})
 	}
 	return s.respond(c, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
@@ -405,7 +413,7 @@ func (s *Service) oauthCallback(c *web.Context) error {
 	values := c.Request.URL.Query()
 	if c.Request.Method == http.MethodPost {
 		if e := c.Request.ParseForm(); e != nil {
-			return web.Abort(400, "invalid callback")
+			return web.AbortLocalized(400, i18n.Message{ID: "web.invalid_callback"})
 		}
 		values = c.Request.PostForm
 	}

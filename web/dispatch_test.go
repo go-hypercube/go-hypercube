@@ -27,6 +27,8 @@ func TestMuxGeneratedRedirects(t *testing.T) {
 				require.Less(t, want.Code, 400)
 				got := request(h, method, path, "", "", nil)
 				require.Equal(t, want.Code, got.Code)
+				want.Result().Header.Set("Content-Language", "en")
+				want.Result().Header.Add("Vary", "Accept-Language")
 				require.Equal(t, want.Result().Header, got.Result().Header)
 				require.Equal(t, want.Body.String(), got.Body.String())
 			})

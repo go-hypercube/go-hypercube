@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/go-hypercube/go-hypercube/i18n"
+
 	"github.com/go-hypercube/go-hypercube/session"
 )
 
@@ -18,15 +20,15 @@ func BearerSessions(provider *session.Provider) Middleware {
 			}
 			headers := c.Request.Header.Values("Authorization")
 			if len(headers) != 1 {
-				return Abort(401, "session token required")
+				return AbortLocalized(401, i18n.Message{ID: "web.session_token_required"})
 			}
 			fields := strings.Fields(headers[0])
 			if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
-				return Abort(401, "invalid session token")
+				return AbortLocalized(401, i18n.Message{ID: "web.invalid_session_token"})
 			}
 			s, err := provider.Load(c.Request.Context(), fields[1])
 			if errors.Is(err, session.ErrNotFound) || errors.Is(err, session.ErrInvalidToken) {
-				return Abort(401, "invalid session token")
+				return AbortLocalized(401, i18n.Message{ID: "web.invalid_session_token"})
 			}
 			if err != nil {
 				return err

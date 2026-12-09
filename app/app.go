@@ -10,6 +10,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/cmd"
 	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
 	"github.com/go-hypercube/go-hypercube/job"
@@ -69,6 +70,14 @@ func New(op *Options) (*App, error) {
 	if err := op.validate(); err != nil {
 		return nil, err
 	}
+	translator := op.Translator
+	if translator == nil {
+		var err error
+		translator, err = i18n.Default()
+		if err != nil {
+			return nil, err
+		}
+	}
 	sessions := op.Sessions
 	if sessions == nil {
 		var err error
@@ -88,6 +97,7 @@ func New(op *Options) (*App, error) {
 		scheduler: op.Scheduler,
 	}
 	Bind(application, sessions)
+	Bind(application, translator)
 	return application, nil
 }
 
@@ -100,7 +110,12 @@ func (app *App) Dialect() database.Dialect { return app.dialect }
 // Sessions returns the shared session provider registered with this application.
 func (app *App) Sessions() *session.Provider { return Resolve[*session.Provider](app) }
 
+// Translator returns the shared, immutable application message translator.
+func (app *App) Translator() *i18n.Translator { return Resolve[*i18n.Translator](app) }
+
 type Options struct {
+	// Translator optionally overrides built-in catalogs and the default locale.
+	Translator *i18n.Translator
 	// Sessions optionally selects shared session storage and token behavior.
 	Sessions *session.Provider
 	// Scheduler is optional. Its owner controls Start and Shutdown.

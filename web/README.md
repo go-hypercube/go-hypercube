@@ -86,7 +86,8 @@ API routes receive neither and default to JSON error responses. API authenticati
 must be configured explicitly; applications using cookie authentication should
 use Web routes so unsafe requests receive CSRF protection.
 
-Handlers can return `web.Abort(status, message)` or `*web.ValidationError`.
+Handlers can return `web.Abort(status, message)`,
+`web.AbortLocalized(status, i18n.Message{ID: "app.message"})`, or `*web.ValidationError`.
 Unexpected errors and panics are logged and return generic 500 responses. Returning
 an error after writing logs it without appending another response. Customize the
 renderer with `Options.ErrorHandler`; write through the supplied context.
@@ -97,7 +98,9 @@ and `_method` are excluded from form binding. `BindAndValidate` combines both.
 `File` returns an uploaded file that the handler must close. Multipart temporary
 files are removed after the request. Body limits apply to native handlers too.
 
-API validation failures return 422 with `message` and `errors` fields. Browser
+API validation failures return 422 with `message` and `errors` fields; each
+`errors[field]` is a list of `{code, message}` entries with stable rule codes and
+localized text. Browser
 failures flash field errors and redirect to a same-origin Referer, falling back
 to `/`. `FlashInput("name", "email")` explicitly selects old form values; call it
 before validation. Never select passwords or tokens. Browser forms may set
@@ -121,6 +124,11 @@ writing, so template errors do not produce partial pages. Helpers are:
 - `{{route "users.show" "id" "42"}}`
 - `{{csrfField}}` and `{{csrfToken}}`
 - `{{flash "notice"}}`, `{{old "email"}}`, `{{fieldErrors "email"}}`
+- `{{t .Message}}`, `{{locale}}`, and `{{dir}}` for catalog descriptors and request language.
+
+See [localization](../i18n/README.md) for application catalog overrides,
+`Context.T`/`Context.Locale`, and `Options.LocaleResolver`. Browser validation
+messages are translated after redirects, using the destination request's locale.
 
 CSRF tokens are accepted from `_token` or `X-CSRF-Token`. CSRF rejection returns
 403. CORS is available as opt-in middleware. The optional [auth package](../auth/README.md) provides authentication. Database

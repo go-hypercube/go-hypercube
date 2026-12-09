@@ -14,6 +14,12 @@ Auth ships as the optional `github.com/go-hypercube/go-hypercube/auth` package.
 It uses the normal plugin lifecycle and installs routes only after explicit registration.
 
 Start from `DefaultOptions()` or `OptionsFromConfig(application.Config())`.
+
+Built-in API messages, browser screens, and email/SMS text use the shared
+[application translator](../i18n/README.md). Every built-in message can be
+overridden through application catalogs. Standalone services can configure
+`Options.Translator`; plugins inherit `app.Options.Translator`. Queued deliveries
+capture `Message.Locale`, and custom delivery templates receive that metadata.
 Register the plugin before application setup:
 
 ```go

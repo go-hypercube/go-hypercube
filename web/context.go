@@ -14,31 +14,38 @@ import (
 	"strings"
 
 	"github.com/go-hypercube/go-hypercube/app"
+	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/web/render"
-	"github.com/go-playground/validator/v10"
 	"github.com/gorilla/csrf"
 )
 
 // HTTPError carries an HTTP error status and a message safe to show to clients.
 // The default renderer replaces statuses outside 400–599 with a generic 500.
 type HTTPError struct {
-	Status  int
+	// Status is the intended HTTP error status, between 400 and 599.
+	Status int
+	// Message is literal text safe to display when Localized is nil.
 	Message string
+	// Localized defers catalog lookup until the error is rendered.
+	Localized *i18n.Message
 }
 
 // Error returns the client-facing message.
-func (e *HTTPError) Error() string { return e.Message }
+func (e *HTTPError) Error() string {
+	if e.Localized != nil {
+		return e.Localized.ID
+	}
+	return e.Message
+}
 
 // Abort creates an HTTPError for a handler to return. It does not write a response
 // or stop execution; return the error to let the server render it.
-func Abort(status int, message string) error { return &HTTPError{status, message} }
+func Abort(status int, message string) error { return &HTTPError{Status: status, Message: message} }
 
-// ValidationError maps field paths to failed validation tags. The default renderer
-// sends API clients a 422 response; browser routes flash the errors and redirect back.
-type ValidationError struct{ Fields map[string][]string }
-
-// Error returns a summary of the validation failure.
-func (e *ValidationError) Error() string { return "validation failed" }
+// AbortLocalized creates an HTTP error whose catalog message is translated when rendered.
+func AbortLocalized(status int, message i18n.Message) error {
+	return &HTTPError{Status: status, Localized: &message}
+}
 
 // Context provides request data, response helpers, and application services to a
 // handler. It belongs to one handler invocation and must not be used after it returns.
@@ -121,7 +128,7 @@ func (c *Context) CSRFToken() string { return csrf.Token(c.Request) }
 func (c *Context) Bind(dst any) error {
 	kind, _, err := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
 	if err != nil {
-		return Abort(415, "unsupported content type")
+		return AbortLocalized(415, i18n.Message{ID: "web.unsupported_content_type"})
 	}
 	switch kind {
 	case "application/json":
@@ -133,7 +140,7 @@ func (c *Context) Bind(dst any) error {
 		var extra any
 		if err := decoder.Decode(&extra); err != io.EOF {
 			if err == nil {
-				return Abort(400, "expected one JSON value")
+				return AbortLocalized(400, i18n.Message{ID: "web.expected_json_value"})
 			}
 			return inputError(err)
 		}
@@ -148,10 +155,10 @@ func (c *Context) Bind(dst any) error {
 			}
 		}
 		if err := c.server.decoder.Decode(dst, values); err != nil {
-			return Abort(400, "invalid form data")
+			return AbortLocalized(400, i18n.Message{ID: "web.invalid_form_data"})
 		}
 	default:
-		return Abort(415, "unsupported content type")
+		return AbortLocalized(415, i18n.Message{ID: "web.unsupported_content_type"})
 	}
 	return nil
 }
@@ -161,9 +168,9 @@ func (c *Context) Bind(dst any) error {
 func inputError(err error) error {
 	var limit *http.MaxBytesError
 	if errors.As(err, &limit) {
-		return Abort(413, "request body too large")
+		return AbortLocalized(413, i18n.Message{ID: "web.body_too_large"})
 	}
-	return Abort(400, "invalid request body")
+	return AbortLocalized(400, i18n.Message{ID: "web.invalid_request_body"})
 }
 
 // parseForm parses URL-encoded or multipart fields, keeping up to 1 MiB of
@@ -191,34 +198,6 @@ func (c *Context) File(name string) (multipart.File, *multipart.FileHeader, erro
 		return nil, nil, err
 	}
 	return c.Request.FormFile(name)
-}
-
-// Validate checks a struct or struct pointer using validate tags and the request
-// context. Field failures return a ValidationError with nested field paths and
-// failed tag names. Paths prefer json names, then schema names, then Go field names.
-// Invalid validator input returns a wrapped error instead of a ValidationError.
-func (c *Context) Validate(value any) error {
-	err := c.server.validator.StructCtx(c.Request.Context(), value)
-	if err == nil {
-		return nil
-	}
-	var fields validator.ValidationErrors
-	if !errors.As(err, &fields) {
-		return fmt.Errorf("validate request: %w", err)
-	}
-	root := reflect.TypeOf(value)
-	for root.Kind() == reflect.Pointer {
-		root = root.Elem()
-	}
-	out := map[string][]string{}
-	for _, f := range fields {
-		field := f.Namespace()
-		if root.Name() != "" {
-			field = strings.TrimPrefix(field, root.Name()+".")
-		}
-		out[field] = append(out[field], f.Tag())
-	}
-	return &ValidationError{out}
 }
 
 // BindAndValidate binds the request into dst, then validates it if binding succeeds.
@@ -266,6 +245,9 @@ func (c *Context) View(name string, data any) error {
 // viewFuncs supplies route, CSRF, flash, old-input, and field-error template helpers.
 func (c *Context) viewFuncs() template.FuncMap {
 	return template.FuncMap{
+		"t":      c.T,
+		"locale": func() string { return c.Locale().String() },
+		"dir":    func() string { return i18n.Direction(c.Locale()) },
 		"route": func(name string, pairs ...string) (string, error) {
 			if len(pairs)%2 != 0 {
 				return "", errors.New("route expects parameter name/value pairs")
@@ -292,13 +274,23 @@ func (c *Context) viewFuncs() template.FuncMap {
 			_ = json.Unmarshal([]byte(c.session.Flashed("old")), &v)
 			return v[key]
 		},
-		"fieldErrors": func(key string) []string {
+		"fieldErrors": func(key string) ([]string, error) {
 			if c.session == nil {
-				return nil
+				return nil, nil
 			}
-			var v map[string][]string
-			_ = json.Unmarshal([]byte(c.session.Flashed("errors")), &v)
-			return v[key]
+			var v map[string][]Violation
+			if err := json.Unmarshal([]byte(c.session.Flashed("errors")), &v); err != nil {
+				return nil, nil
+			}
+			fields, err := c.localizeViolations(map[string][]Violation{key: v[key]})
+			if err != nil {
+				return nil, err
+			}
+			var messages []string
+			for _, issue := range fields[key] {
+				messages = append(messages, issue.Message)
+			}
+			return messages, nil
 		},
 	}
 }

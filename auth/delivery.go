@@ -85,6 +85,10 @@ func (s *SMTP) Validate() error {
 
 // Send delivers an authentication message using the supplied context.
 func (s *SMTP) Send(ctx context.Context, m Message) error {
+	wire, e := s.message(ctx, m)
+	if e != nil {
+		return e
+	}
 	host, _, e := net.SplitHostPort(s.Address)
 	if e != nil {
 		return e
@@ -132,13 +136,6 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 			return e
 		}
 	}
-	subject, body := "Your authentication code", "Your "+m.Purpose+" code is: "+m.Code+"\r\nIf you did not request this code, ignore this message."
-	if s.Template != nil {
-		subject, body = s.Template(m)
-	}
-	if strings.ContainsAny(subject+s.From+m.To, "\r\n") {
-		return ErrInvalidInput
-	}
 	if e = client.Mail(from.Address); e != nil {
 		return e
 	}
@@ -149,7 +146,7 @@ func (s *SMTP) Send(ctx context.Context, m Message) error {
 	if e != nil {
 		return e
 	}
-	_, e = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", s.From, m.To, subject, body)
+	_, e = io.WriteString(w, wire)
 	if e != nil {
 		_ = w.Close()
 		return e
@@ -183,9 +180,9 @@ func (t *Twilio) Send(ctx context.Context, m Message) error {
 	if t.AccountSID == "" || t.AuthToken == "" || t.From == "" || strings.ContainsAny(t.AccountSID, "/ ?#") {
 		return ErrInvalidInput
 	}
-	body := "Your " + m.Purpose + " code is " + m.Code
-	if t.Template != nil {
-		body = t.Template(m)
+	body, e := t.message(ctx, m)
+	if e != nil {
+		return e
 	}
 	values := url.Values{"To": {m.To}, "From": {t.From}, "Body": {body}}
 	req, e := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.twilio.com/2010-04-01/Accounts/"+url.PathEscape(t.AccountSID)+"/Messages.json", strings.NewReader(values.Encode()))
