@@ -25,12 +25,20 @@ import (
 	"github.com/go-hypercube/go-hypercube/storage"
 )
 
+// App coordinates the framework lifecycle and shares dependencies with execution scopes.
 type App struct {
 	config config.Config
 
 	database *sql.DB
 	dialect  database.Dialect
 	cache    cache.Cache
+
+	// sessions supplies the shared session provider selected during construction.
+	sessions *session.Provider
+	// translator supplies the shared immutable application message catalogs.
+	translator *i18n.Translator
+	// storage supplies the shared disk registrations; its drivers remain caller-owned.
+	storage *storage.Manager
 
 	// plugins starts in registration order. initPlugins topologically sorts it by
 	// Dependencies(), placing each dependency before the plugins that require it
@@ -68,6 +76,7 @@ type App struct {
 	shutdownErr error
 }
 
+// New validates dependencies and constructs an application with shared service defaults.
 func New(op *Options) (*App, error) {
 	if op == nil {
 		return nil, errors.New("app options are required")
@@ -97,25 +106,24 @@ func New(op *Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	application := &App{
-		events:    events,
-		config:    op.Config,
-		database:  op.Database,
-		dialect:   op.DatabaseDialect,
-		cache:     op.Cache,
-		logger:    op.Logger,
-		queue:     op.Queue,
-		services:  container.NewServiceContainer(),
-		scheduler: op.Scheduler,
-	}
-	Bind(application, sessions)
-	Bind(application, translator)
 	files := op.Storage
 	if files == nil {
 		files = &storage.Manager{}
 	}
-	Bind(application, files)
-	return application, nil
+	return &App{
+		events:     events,
+		config:     op.Config,
+		database:   op.Database,
+		dialect:    op.DatabaseDialect,
+		cache:      op.Cache,
+		logger:     op.Logger,
+		queue:      op.Queue,
+		services:   container.NewServiceContainer(),
+		scheduler:  op.Scheduler,
+		sessions:   sessions,
+		translator: translator,
+		storage:    files,
+	}, nil
 }
 
 func (app *App) Config() config.Config     { return app.config }
@@ -124,12 +132,13 @@ func (app *App) Cache() cache.Cache        { return app.cache }
 func (app *App) Logger() *slog.Logger      { return app.logger }
 func (app *App) Dialect() database.Dialect { return app.dialect }
 
-// Sessions returns the shared session provider registered with this application.
-func (app *App) Sessions() *session.Provider { return Resolve[*session.Provider](app) }
+// Sessions returns the shared session provider selected during construction.
+func (app *App) Sessions() *session.Provider { return app.sessions }
 
 // Translator returns the shared, immutable application message translator.
-func (app *App) Translator() *i18n.Translator { return Resolve[*i18n.Translator](app) }
+func (app *App) Translator() *i18n.Translator { return app.translator }
 
+// Options supplies application dependencies and optional shared service overrides.
 type Options struct {
 	// Storage optionally supplies immutable typed disk registrations. The caller
 	// owns each driver; nil selects an empty manager without a default disk.

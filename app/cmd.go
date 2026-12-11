@@ -58,7 +58,7 @@ func (app *App) registerCommandForNamespace(namespace string, cmds ...cmd.Comman
 
 // RunCommand looks up the command registered under namespace with the
 // given cmdName and executes it, wiring up a cmd.App populated with the
-// framework's database, cache, and service container — the same
+// framework's database, cache, storage, and service container — the same
 // dependencies a plugin-registered command would receive.
 //
 // Returns an error if no command matches (namespace, cmdName). Otherwise
@@ -89,6 +89,7 @@ func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (resu
 			Cache:           app.cache,
 			Logger:          app.logger.With("namespace", namespace, "command", command.Name()),
 			Container:       app.services,
+			Storage:         app.storage,
 		},
 	))
 }

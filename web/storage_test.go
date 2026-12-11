@@ -10,10 +10,9 @@ import (
 
 // TestRequestSharesStorageManager catches request-local manager replacement.
 func TestRequestSharesStorageManager(t *testing.T) {
-	a := testApp(t, nil)
 	manager, err := storage.NewManager(nil)
 	require.NoError(t, err)
-	app.Bind(a, manager)
+	a := testApp(t, nil, func(o *app.Options) { o.Storage = manager })
 	s := New(a)
 	s.API("/api", func(r *Router) {
 		r.Get("/files", func(c *Context) error {

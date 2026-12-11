@@ -180,6 +180,7 @@ func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder
 			Cache:           app.cache,
 			Logger:          app.logger.With("namespace", namespace, "seeder", s.Name()),
 			Container:       app.services,
+			Storage:         app.storage,
 		})); err != nil {
 		return fmt.Errorf("run seeder %q/%q: %w", namespace, name, err)
 	}

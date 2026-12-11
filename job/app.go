@@ -11,9 +11,11 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/scheduler"
+	"github.com/go-hypercube/go-hypercube/storage"
 	"github.com/google/uuid"
 )
 
+// App supplies shared dependencies and operations scoped to an executing job.
 type App struct {
 	job Job
 
@@ -26,6 +28,9 @@ type App struct {
 	// Events shares the application bus under this execution scope's namespace.
 	Events *event.Client
 
+	// storage is the host application's shared disk manager.
+	storage *storage.Manager
+
 	container          *container.ServiceContainer
 	dispatch           func(context.Context, string, []byte, DispatchConfig) error
 	extendVisibility   func(context.Context) error
@@ -35,7 +40,10 @@ type App struct {
 	removeScheduledJob func(uuid.UUID) error
 }
 
+// Options supplies the host application's dependencies and scoped job operations.
 type Options struct {
+	// Storage supplies the host application's disk manager; drivers remain caller-owned.
+	Storage *storage.Manager
 	// Events is the application-owned notification client.
 	Events          *event.Client
 	DatabaseDialect database.Dialect
@@ -58,6 +66,7 @@ type Options struct {
 	RemoveScheduledJob func(uuid.UUID) error
 }
 
+// NewAppForJob copies supplied dependencies and operations without creating defaults.
 func NewAppForJob(op *Options) *App {
 	return &App{
 		Dialect:            op.DatabaseDialect,
@@ -67,6 +76,7 @@ func NewAppForJob(op *Options) *App {
 		container:          op.Container,
 		Logger:             op.Logger,
 		Events:             op.Events,
+		storage:            op.Storage,
 		dispatch:           op.Dispatch,
 		extendVisibility:   op.ExtendVisibility,
 		schedule:           op.Schedule,

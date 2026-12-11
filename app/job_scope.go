@@ -23,6 +23,7 @@ func (app *App) forJob(j job.Job, msg *queue.Message, extendVisibility func(cont
 		Cache:            app.cache,
 		Logger:           app.logger.With("namespace", msg.Namespace, "job_name", msg.JobName, "msg_id", msg.ID, "queue_name", msg.QueueName, "attempt", msg.Attempt),
 		Container:        app.services,
+		Storage:          app.storage,
 		ExtendVisibility: extendVisibility,
 		Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
 			return app.dispatch(ctx, namespace, name, payload, config)

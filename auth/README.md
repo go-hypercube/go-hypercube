@@ -339,6 +339,12 @@ The application supplies `application.Sessions()` to auth by default. Override
 web server's provider. Both expose string keys and string values through
 `c.Session()`. `Get` returns `(string, bool)` so empty values remain distinguishable.
 
+The plugin scope receives the application's session provider and translator
+through constructor options and exposes them through `Sessions()` and
+`Translator()`. These core dependencies use private fields rather than container
+bindings. Auth still registers `*auth.Service` and `auth.UserDirectory` in the
+shared container for middleware and dependent plugins.
+
 `auth.RequireAuth(auth.BearerGuard)` validates the access token and current SQL
 grant before attaching session data. Data is addressed by the stable grant ID,
 so access-token refresh preserves it. Grant revocation, MFA requirements, and

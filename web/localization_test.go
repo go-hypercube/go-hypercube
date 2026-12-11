@@ -28,10 +28,9 @@ func localizedRequest(h http.Handler, method, target, body, locale string) *http
 
 // TestFrameworkLocalization catches language resolution occurring too late for fallback errors.
 func TestFrameworkLocalization(t *testing.T) {
-	s := testSite(t)
 	translator, err := i18n.New(i18n.Options{Catalogs: fstest.MapFS{"custom.ar.json": {Data: []byte(`{"web.not_found":"صفحة التطبيق مفقودة","validation.required":"أدخل {{.Field}}"}`)}}})
 	require.NoError(t, err)
-	app.Bind(s.application, translator)
+	s := testSite(t, func(o *app.Options) { o.Translator = translator })
 	s.API("/api", func(r *Router) {
 		r.Post("/validate", func(c *Context) error {
 			var value struct {
@@ -56,10 +55,9 @@ func TestFrameworkLocalization(t *testing.T) {
 
 // TestBrokenTranslationUsesIndependentErrorFallback catches overrides breaking error rendering.
 func TestBrokenTranslationUsesIndependentErrorFallback(t *testing.T) {
-	s := testSite(t)
 	translator, err := i18n.New(i18n.Options{Catalogs: fstest.MapFS{"broken.en.json": {Data: []byte(`{"web.not_found":"prefix {{.Missing}}","web.internal_server_error":"{{.AlsoMissing}}"}`)}}})
 	require.NoError(t, err)
-	app.Bind(s.application, translator)
+	s := testSite(t, func(o *app.Options) { o.Translator = translator })
 	s.API("/api", func(*Router) {})
 	w := localizedRequest(prepare(t, s), "GET", "/api/missing", "", "en")
 	require.Equal(t, 500, w.Code)
@@ -140,10 +138,9 @@ func TestBrowserValidationUsesDestinationLocale(t *testing.T) {
 
 // TestCSRFAndShutdownMessagesAreLocalized covers errors outside endpoint execution.
 func TestCSRFAndShutdownMessagesAreLocalized(t *testing.T) {
-	s := testSite(t)
 	translator, err := i18n.New(i18n.Options{Catalogs: fstest.MapFS{"app.ar.json": {Data: []byte(`{"web.shutting_down":"الخدمة مغلقة"}`)}}})
 	require.NoError(t, err)
-	app.Bind(s.application, translator)
+	s := testSite(t, func(o *app.Options) { o.Translator = translator })
 	s.Web(func(r *Router) { r.Post("/form", ok) })
 	w := localizedRequest(prepare(t, s), "POST", "/form", "{}", "ar")
 	require.Equal(t, 403, w.Code)
@@ -159,10 +156,9 @@ func TestCSRFAndShutdownMessagesAreLocalized(t *testing.T) {
 
 // TestCodecFallbackCanBeOverridden catches a hardcoded fallback bypassing valid application catalogs.
 func TestCodecFallbackCanBeOverridden(t *testing.T) {
-	s := testSite(t)
 	translator, err := i18n.New(i18n.Options{Catalogs: fstest.MapFS{"app.ar.json": {Data: []byte(`{"web.internal_server_error":"عطل في التطبيق"}`)}}})
 	require.NoError(t, err)
-	app.Bind(s.application, translator)
+	s := testSite(t, func(o *app.Options) { o.Translator = translator })
 	s.options = append(s.options, WithJSONCodec(failedJSONCodec{jsoncodec.Stdlib{}}))
 	s.API("/api", func(*Router) {})
 	w := localizedRequest(prepare(t, s), "GET", "/api/missing", "", "ar")
@@ -185,10 +181,9 @@ func TestRepeatedLanguageFieldsAndEmergencyMetadata(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.shutdownRejector().ServeHTTP(w, r)
 	require.Equal(t, "ar", w.Header().Get("Content-Language"))
-	s = testSite(t)
 	translator, err := i18n.New(i18n.Options{Catalogs: fstest.MapFS{"ar.json": {Data: []byte(`{"web.not_found":"{{.Missing}}","web.internal_server_error":"خطأ التطبيق"}`)}}})
 	require.NoError(t, err)
-	app.Bind(s.application, translator)
+	s = testSite(t, func(o *app.Options) { o.Translator = translator })
 	s.options = append(s.options, WithJSONCodec(failedJSONCodec{jsoncodec.Stdlib{}}))
 	s.API("/api", func(*Router) {})
 	w = localizedRequest(prepare(t, s), "GET", "/api/missing", "", "ar")

@@ -6,12 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-hypercube/go-hypercube/i18n"
-
 	"github.com/go-hypercube/go-hypercube/cmd"
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/plugin"
-	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/go-hypercube/go-hypercube/web"
 )
 
@@ -73,9 +70,9 @@ func (p *Plugin) Register(ctx context.Context, a *plugin.App) (*plugin.Registrat
 		registration.Migrations = migrations
 	}
 	options := p.options
-	options.Translator = plugin.Resolve[*i18n.Translator](*a)
+	options.Translator = a.Translator()
 	if options.Sessions == nil {
-		options.Sessions = plugin.Resolve[*session.Provider](*a)
+		options.Sessions = a.Sessions()
 	}
 	options.Events = a.Events
 	service, e := NewService(options, store)

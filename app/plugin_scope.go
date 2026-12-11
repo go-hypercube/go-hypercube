@@ -23,6 +23,9 @@ func (app *App) forPlugin(p plugin.Plugin) *plugin.App {
 			Cache:           app.cache,
 			Logger:          app.logger.With("plugin", namespace),
 			Container:       app.services,
+			Sessions:        app.sessions,
+			Translator:      app.translator,
+			Storage:         app.storage,
 			Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
 				return app.dispatch(ctx, namespace, name, payload, config)
 			},

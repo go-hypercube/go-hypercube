@@ -35,8 +35,8 @@ func (p *fakePlugin) Boot(ctx context.Context, _ *plugin.App) error { return nil
 
 // newMockApp returns an *App wired to a sqlmock database, plus the mock
 // controller for setting expectations. An empty driverName selects SQLite;
-// explicit dialect names are also accepted.
-func newMockApp(t *testing.T, driverName string) (*App, sqlmock.Sqlmock) {
+// explicit dialect names and constructor dependency overrides are also accepted.
+func newMockApp(t *testing.T, driverName string, configure ...func(*Options)) (*App, sqlmock.Sqlmock) {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -46,15 +46,18 @@ func newMockApp(t *testing.T, driverName string) (*App, sqlmock.Sqlmock) {
 	if driverName == "" {
 		dialect = database.SQLite
 	}
-	app, err := New(
-		&Options{
-			Config:          newFakeConfig(map[string]string{"DB_DRIVER": driverName}),
-			Logger:          slog.Default(),
-			Database:        db,
-			DatabaseDialect: dialect,
-			Cache:           memorycache.New(),
-			Queue:           memoryqueue.New(),
-		})
+	options := &Options{
+		Config:          newFakeConfig(map[string]string{"DB_DRIVER": driverName}),
+		Logger:          slog.Default(),
+		Database:        db,
+		DatabaseDialect: dialect,
+		Cache:           memorycache.New(),
+		Queue:           memoryqueue.New(),
+	}
+	for _, apply := range configure {
+		apply(options)
+	}
+	app, err := New(options)
 	require.NoError(t, err)
 	return app, mock
 }
