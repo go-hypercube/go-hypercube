@@ -68,6 +68,78 @@ jobs:
           MYSQL_DSN: hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC
         run: go test -race -count=1 -timeout=5m -v ./...
 
+  storage:
+    name: storage (${{ matrix.driver }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [local, s3]
+    defaults:
+      run:
+        working-directory: hypercube-storage-${{ matrix.driver }}
+    env:
+      S3_TEST_ENDPOINT: http://127.0.0.1:19000
+      AWS_ACCESS_KEY_ID: HYPERCUBE
+      AWS_SECRET_ACCESS_KEY: localtest-secret
+      AWS_SESSION_TOKEN: ""
+      AWS_REGION: us-east-1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-storage-${{ matrix.driver }}
+          path: hypercube-storage-${{ matrix.driver }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-storage-${{ matrix.driver }}/go.mod
+          cache-dependency-path: |
+            hypercube-storage-${{ matrix.driver }}/go.sum
+            go-hypercube/go.sum
+
+      - name: Test against the checked-out framework
+        run: go mod edit -replace=github.com/go-hypercube/go-hypercube=../go-hypercube
+
+      - name: Start S3-compatible storage
+        if: matrix.driver == 's3'
+        run: |
+          docker run -d --name hypercube-ci-s3 \
+            -p 127.0.0.1:19000:9000 \
+            --tmpfs /data:uid=10001,gid=10001,mode=0700 \
+            -e RUSTFS_ACCESS_KEY=HYPERCUBE \
+            -e RUSTFS_SECRET_KEY=localtest-secret \
+            -e RUSTFS_ADDRESS=:9000 \
+            rustfs/rustfs:latest /data
+          for attempt in {1..60}; do
+            if curl --fail --silent --max-time 3 "$S3_TEST_ENDPOINT/health/ready"; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs hypercube-ci-s3
+          exit 1
+
+      - name: Run storage tests with race
+        run: go test -race -count=1 -timeout=5m -v ./...
+
+      - name: Lint storage driver
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+          working-directory: hypercube-storage-${{ matrix.driver }}
+
+      - name: Show S3 logs on failure
+        if: failure() && matrix.driver == 's3'
+        run: docker logs hypercube-ci-s3
+
+      - name: Stop test-owned storage
+        if: always() && matrix.driver == 's3'
+        run: docker rm -f hypercube-ci-s3 || true
+
   lint:
     name: lint
     runs-on: ubuntu-latest

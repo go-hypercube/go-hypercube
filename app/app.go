@@ -22,6 +22,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/go-hypercube/go-hypercube/seeder"
 	"github.com/go-hypercube/go-hypercube/session"
+	"github.com/go-hypercube/go-hypercube/storage"
 )
 
 type App struct {
@@ -109,6 +110,11 @@ func New(op *Options) (*App, error) {
 	}
 	Bind(application, sessions)
 	Bind(application, translator)
+	files := op.Storage
+	if files == nil {
+		files = &storage.Manager{}
+	}
+	Bind(application, files)
 	return application, nil
 }
 
@@ -125,6 +131,9 @@ func (app *App) Sessions() *session.Provider { return Resolve[*session.Provider]
 func (app *App) Translator() *i18n.Translator { return Resolve[*i18n.Translator](app) }
 
 type Options struct {
+	// Storage optionally supplies immutable typed disk registrations. The caller
+	// owns each driver; nil selects an empty manager without a default disk.
+	Storage *storage.Manager
 	// EventOptions configures listener defaults; Logger is supplied by the app.
 	EventOptions event.Options
 	// Translator optionally overrides built-in catalogs and the default locale.

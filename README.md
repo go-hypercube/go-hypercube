@@ -186,6 +186,17 @@ cache-only, SQL-only, or SQL-plus-cache storage and replaceable random/JWT token
 strategies. Configure the application provider through `app.Options.Sessions`;
 web and auth consume it without adding authentication dependencies to `app`.
 
+## File storage
+
+The optional [`storage` package](storage/README.md) provides a shared manager with
+application-defined typed disk keys, streaming object operations, paginated
+listing, same-store copy, signed uploads/downloads, and resumable multipart
+uploads. Inject it through `app.Options.Storage`; access the same manager from
+HTTP handlers, plugins, jobs, commands, and seeders. Every lookup names a typed
+disk key; there is no default disk or fallback. Independent local and
+S3-compatible driver modules implement the contract without adding provider SDKs
+to the framework. The host owns driver shutdown and application authorization.
+
 ## Testing with CI services
 
 Run ordinary tests without service variables:
