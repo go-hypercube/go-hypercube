@@ -21,7 +21,9 @@ import (
 	"github.com/go-hypercube/go-hypercube/app"
 	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/plugin"
+	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/go-hypercube/go-hypercube/web"
 	memorycache "github.com/go-hypercube/hypercube-cache-memory"
 	memoryqueue "github.com/go-hypercube/hypercube-queue-memory"
@@ -75,6 +77,47 @@ func authSite(t *testing.T, f *fixture, configure func(*Options)) (*httptest.Ser
 		must(t, application.Shutdown(ctx))
 	})
 	return server, client, application
+}
+
+// TestPluginCoreServices verifies auth inherits typed dependencies and preserves session overrides.
+func TestPluginCoreServices(t *testing.T) {
+	for _, test := range []struct {
+		// name identifies the session selection policy under test.
+		name string
+		// override selects an explicit auth session provider.
+		override bool
+	}{
+		{name: "application defaults"},
+		{name: "session override", override: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t, nil)
+			var expected *session.Provider
+			_, _, application := authSite(t, f, func(o *Options) {
+				translator, err := i18n.New(i18n.Options{})
+				must(t, err)
+				o.Translator = translator
+				o.Sessions = nil
+				if test.override {
+					cfg, err := config.NewEnvConfigFromString("")
+					must(t, err)
+					expected, err = session.FromConfig(cfg, memorycache.New())
+					must(t, err)
+					o.Sessions = expected
+				}
+			})
+			if !test.override {
+				expected = application.Sessions()
+			}
+			service := app.Resolve[*Service](application)
+			if service.options.Sessions != expected {
+				t.Fatal("auth did not retain the selected session provider")
+			}
+			if service.options.Translator != application.Translator() {
+				t.Fatal("auth did not inherit the application translator")
+			}
+		})
+	}
 }
 
 func httpJSON(t *testing.T, client *http.Client, method, address string, data any, token string) (int, []byte, *http.Response) {

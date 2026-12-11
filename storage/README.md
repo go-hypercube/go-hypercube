@@ -48,6 +48,10 @@ plugin, job, command, and seeder app scopes. A disk key can select local storage
 development and S3 in production without changing its consumers. Multiple keys
 may use different instances of the same driver.
 
+The application retains the manager in a private field and passes it explicitly
+to scoped app constructors. Configure it through `app.Options.Storage`;
+service-container bindings do not replace the manager returned by `Storage()`.
+
 See the [local driver](../../hypercube-storage-local/README.md) and
 [S3 driver](../../hypercube-storage-s3/README.md) for construction and runnable
 examples. The host owns injected drivers and clients. Drain requests and close

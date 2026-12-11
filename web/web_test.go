@@ -34,7 +34,9 @@ func (c testConfig) Lookup(k string) (string, bool)    { v, ok := c[k]; return v
 func (c testConfig) ReadString(k string) string        { return c[k] }
 func (c testConfig) ReadInt(string) (int64, error)     { return 0, nil }
 func (c testConfig) ReadFloat(string) (float64, error) { return 0, nil }
-func testApp(t *testing.T, store cache.Cache) *app.App {
+
+// testApp constructs an application with optional dependency overrides.
+func testApp(t *testing.T, store cache.Cache, configure ...func(*app.Options)) *app.App {
 	t.Helper()
 	db, _, err := sqlmock.New()
 	require.NoError(t, err)
@@ -42,15 +44,20 @@ func testApp(t *testing.T, store cache.Cache) *app.App {
 	if store == nil {
 		store = memorycache.New()
 	}
-	a, err := app.New(&app.Options{Config: testConfig{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Database: db, DatabaseDialect: database.SQLite, Cache: store, Queue: memoryqueue.New()})
+	options := &app.Options{Config: testConfig{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Database: db, DatabaseDialect: database.SQLite, Cache: store, Queue: memoryqueue.New()}
+	for _, apply := range configure {
+		apply(options)
+	}
+	a, err := app.New(options)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, a.Shutdown(context.Background())) })
 	return a
 }
 
-func testSite(t *testing.T) *Server {
+// testSite constructs a development server with optional application dependencies.
+func testSite(t *testing.T, configure ...func(*app.Options)) *Server {
 	t.Helper()
-	return New(testApp(t, nil), WithCSRFKey([]byte(strings.Repeat("k", 32))), WithDevelopment(true))
+	return New(testApp(t, nil, configure...), WithCSRFKey([]byte(strings.Repeat("k", 32))), WithDevelopment(true))
 }
 
 func prepare(t *testing.T, s *Server) http.Handler {

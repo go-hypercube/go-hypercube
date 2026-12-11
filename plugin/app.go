@@ -11,11 +11,15 @@ import (
 	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/scheduler"
+	"github.com/go-hypercube/go-hypercube/session"
+	"github.com/go-hypercube/go-hypercube/storage"
 )
 
+// App supplies shared dependencies and operations scoped to a plugin's namespace.
 type App struct {
 	plugin Plugin
 
@@ -28,6 +32,13 @@ type App struct {
 	// Events shares the application bus under this execution scope's namespace.
 	Events *event.Client
 
+	// sessions is the host application's shared session provider.
+	sessions *session.Provider
+	// translator is the host application's shared immutable message translator.
+	translator *i18n.Translator
+	// storage is the host application's shared disk manager.
+	storage *storage.Manager
+
 	container          *container.ServiceContainer
 	dispatch           func(context.Context, string, []byte, job.DispatchConfig) error
 	schedule           func(string, func(context.Context) error, scheduler.JobConfig) error
@@ -36,7 +47,14 @@ type App struct {
 	removeScheduledJob func(uuid.UUID) error
 }
 
+// Options supplies the host application's dependencies and scoped plugin operations.
 type Options struct {
+	// Sessions supplies the host application's session provider.
+	Sessions *session.Provider
+	// Translator supplies the host application's message translator.
+	Translator *i18n.Translator
+	// Storage supplies the host application's disk manager; drivers remain caller-owned.
+	Storage *storage.Manager
 	// Events is the application-owned notification client.
 	Events          *event.Client
 	DatabaseDialect database.Dialect
@@ -57,6 +75,7 @@ type Options struct {
 	RemoveScheduledJob func(uuid.UUID) error
 }
 
+// NewAppForPlugin copies supplied dependencies and operations without creating defaults.
 func NewAppForPlugin(op *Options) *App {
 	return &App{
 		Dialect:            op.DatabaseDialect,
@@ -66,6 +85,9 @@ func NewAppForPlugin(op *Options) *App {
 		container:          op.Container,
 		Logger:             op.Logger,
 		Events:             op.Events,
+		sessions:           op.Sessions,
+		translator:         op.Translator,
+		storage:            op.Storage,
 		dispatch:           op.Dispatch,
 		schedule:           op.Schedule,
 		scheduleDispatch:   op.ScheduleDispatch,
@@ -73,3 +95,9 @@ func NewAppForPlugin(op *Options) *App {
 		removeScheduledJob: op.RemoveScheduledJob,
 	}
 }
+
+// Sessions returns the host application's shared session provider.
+func (app *App) Sessions() *session.Provider { return app.sessions }
+
+// Translator returns the host application's shared immutable message translator.
+func (app *App) Translator() *i18n.Translator { return app.translator }

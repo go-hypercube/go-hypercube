@@ -8,8 +8,10 @@ import (
 	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/container"
+	"github.com/go-hypercube/go-hypercube/storage"
 )
 
+// App supplies shared dependencies for an executing seeder.
 type App struct {
 	seeder Seeder
 
@@ -22,10 +24,16 @@ type App struct {
 	// Events shares the application bus under this execution scope's namespace.
 	Events *event.Client
 
+	// storage is the host application's shared disk manager.
+	storage *storage.Manager
+
 	container *container.ServiceContainer
 }
 
+// Options supplies the host application's dependencies for a seeder scope.
 type Options struct {
+	// Storage supplies the host application's disk manager; drivers remain caller-owned.
+	Storage *storage.Manager
 	// Events is the application-owned notification client.
 	Events          *event.Client
 	DatabaseDialect database.Dialect
@@ -36,6 +44,7 @@ type Options struct {
 	Container       *container.ServiceContainer
 }
 
+// NewAppForSeeder copies supplied dependencies without creating defaults.
 func NewAppForSeeder(op *Options) *App {
 	return &App{
 		Dialect:   op.DatabaseDialect,
@@ -45,5 +54,6 @@ func NewAppForSeeder(op *Options) *App {
 		container: op.Container,
 		Logger:    op.Logger,
 		Events:    op.Events,
+		storage:   op.Storage,
 	}
 }
