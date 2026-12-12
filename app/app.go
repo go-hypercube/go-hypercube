@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/cmd"
@@ -36,7 +37,7 @@ type App struct {
 	// sessions supplies the shared session provider selected during construction.
 	sessions *session.Provider
 	// translator supplies the shared immutable application message catalogs.
-	translator *i18n.Translator
+	translator atomic.Pointer[i18n.Translator]
 	// storage supplies the shared disk registrations; its drivers remain caller-owned.
 	storage *storage.Manager
 
@@ -110,20 +111,21 @@ func New(op *Options) (*App, error) {
 	if files == nil {
 		files = &storage.Manager{}
 	}
-	return &App{
-		events:     events,
-		config:     op.Config,
-		database:   op.Database,
-		dialect:    op.DatabaseDialect,
-		cache:      op.Cache,
-		logger:     op.Logger,
-		queue:      op.Queue,
-		services:   container.NewServiceContainer(),
-		scheduler:  op.Scheduler,
-		sessions:   sessions,
-		translator: translator,
-		storage:    files,
-	}, nil
+	application := &App{
+		events:    events,
+		config:    op.Config,
+		database:  op.Database,
+		dialect:   op.DatabaseDialect,
+		cache:     op.Cache,
+		logger:    op.Logger,
+		queue:     op.Queue,
+		services:  container.NewServiceContainer(),
+		scheduler: op.Scheduler,
+		sessions:  sessions,
+		storage:   files,
+	}
+	application.translator.Store(translator)
+	return application, nil
 }
 
 func (app *App) Config() config.Config     { return app.config }
@@ -136,7 +138,7 @@ func (app *App) Dialect() database.Dialect { return app.dialect }
 func (app *App) Sessions() *session.Provider { return app.sessions }
 
 // Translator returns the shared, immutable application message translator.
-func (app *App) Translator() *i18n.Translator { return app.translator }
+func (app *App) Translator() *i18n.Translator { return app.translator.Load() }
 
 // Options supplies application dependencies and optional shared service overrides.
 type Options struct {

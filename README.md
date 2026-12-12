@@ -92,7 +92,7 @@ command, and seeder scopes expose `Events` with their namespace attached.
 Subscriptions receive only future events and never replay history. Plugin listeners
 must initialize callback dependencies before subscribing during `Register`.
 
-The framework publishes lifecycle, plugin, migration, auth, command, seeder,
+The framework publishes lifecycle, plugin, migration, command, seeder,
 worker, job dispatch/delivery, and scheduled execution notifications. Starts and
 outcomes share an operation ID; migration batches report confirmed partial progress.
 `app.JobEvent` retains message/attempt identity and confirmed settlement outcomes.
@@ -176,10 +176,12 @@ named placeholders, plurals, request language selection, and application overrid
 for every built-in user-facing translation. Inject a translator through
 `app.Options.Translator` to add languages or customize framework wording.
 
-The optional first-party [`auth` package](auth/README.md) provides password,
+The optional first-party [`hypercube-auth` plugin](https://github.com/go-hypercube/hypercube-auth/blob/main/README.md) provides password,
 OAuth/OIDC and MFA flows, browser authentication, and API access/refresh tokens.
-Register it explicitly with `application.UsePlugin`. Run `go run ./examples/auth`
-with the example's environment configuration after applying migrations.
+Import `github.com/go-hypercube/hypercube-auth` and register it explicitly with
+`application.UsePlugin`. Its repository owns the auth example, migrations,
+translations, and authentication event types. English/Arabic catalogs load
+automatically during application setup; application overrides still take precedence.
 
 The [`session` package](session/README.md) provides string session data with
 cache-only, SQL-only, or SQL-plus-cache storage and replaceable random/JWT token

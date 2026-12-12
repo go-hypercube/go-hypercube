@@ -1,7 +1,7 @@
 # Localization
 
-Hypercube ships English and Arabic catalogs for HTTP errors, validation, auth
-screens, and email/SMS. The application owns one immutable translator. It wraps
+Hypercube ships English and Arabic catalogs for HTTP errors and validation.
+Plugins own catalogs for their own features. The application owns one immutable translator. It wraps
 `github.com/nicksnyder/go-i18n/v2/i18n` and uses `golang.org/x/text/language`.
 
 ## Override any framework message
@@ -13,7 +13,6 @@ Entries you omit keep their framework translations.
 ```json
 {
   "web.not_found": "We could not find that page.",
-  "auth.ui.sign_in": "Access your account",
   "validation.required": "Please provide {{.Field}}.",
   "app.welcome": "Welcome, {{.Name}}!"
 }
@@ -146,15 +145,32 @@ map keys, preserving preceding static field names and slice indices.
 Browser validation flashes unrendered violations; `fieldErrors` translates them
 in the destination request's language.
 
-Auth plugins inherit the application's translator. A standalone service can set
-`auth.Options.Translator`. Auth responses keep their machine codes; custom view
-renderers receive translated `ViewData`, its locale/direction, and choice labels
-separate from submitted values.
+## Plugin catalogs
 
-Auth captures `auth.Message.Locale` before enqueueing. Workers restore that locale
-and the shared translator before delivery. Built-in SMTP subjects use MIME
-encoding and bodies use UTF-8. Existing SMTP/Twilio template hooks still override
-their output and receive locale metadata. Custom hooks own their translations.
+Plugins can implement `plugin.TranslationProvider`:
+
+```go
+func (p *Plugin) TranslationCatalogs() fs.FS {
+    return embeddedTranslations
+}
+```
+
+`Setup` reads every provider before any plugin's `Register` hook. Providers must
+return startup-readable catalogs without acquiring resources. Nil filesystems
+contribute no messages. Invalid catalogs fail setup before plugin registration.
+Catalog precedence is framework defaults, plugin defaults in lexical plugin-name
+order, then application overrides. Within each filesystem files load in lexical
+order. Repeated identical catalog sources are idempotent.
+
+Setup publishes a new immutable translator without changing the supplied one or
+other applications. Obtain `application.Translator()` after setup to capture the
+complete snapshot. HTTP requests and plugin scopes use that same snapshot.
+
+Standalone integrations can call `translator.WithDefaults(catalogs...)` to add
+plugin defaults beneath application overrides. Previously loaded message snapshots
+are retained; their source files are never reread or mutated by composition.
+The external [hypercube-auth plugin](https://github.com/go-hypercube/hypercube-auth/blob/main/README.md) uses this mechanism for
+its screens, middleware, and message delivery.
 
 ## Background work and standalone senders
 
@@ -165,10 +181,8 @@ text, err := i18n.Translate(ctx, i18n.Message{ID: "app.welcome", Data: data})
 ```
 
 Context helpers preserve cancellation and deadlines. Applications must save a
-locale in their own queued job data and restore it in the worker. Direct SMTP or
-Twilio callers can bind their translator to context and select a language through
-`auth.Message.Locale`. Without an injected translator, standalone calls use the
-immutable built-in defaults. Arbitrary response bodies, persisted user
+locale in their own queued job data and restore it in the worker. Without an injected translator, standalone calls use the immutable framework
+defaults. Plugins document their own standalone defaults and locale metadata. Arbitrary response bodies, persisted user
 preferences, logs, and internal diagnostic errors are not translated automatically.
 
 ## Translation workflow

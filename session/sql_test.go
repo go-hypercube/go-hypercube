@@ -11,7 +11,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-hypercube/go-hypercube/database"
-	"github.com/go-hypercube/go-hypercube/internal/sqltime"
+	"github.com/go-hypercube/go-hypercube/database/sqltime"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
