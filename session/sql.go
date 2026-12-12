@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/database"
-	"github.com/go-hypercube/go-hypercube/internal/sqltime"
+	"github.com/go-hypercube/go-hypercube/database/sqltime"
 )
 
 // SQLStore stores JSON records in hypercube_sessions with an indexed expiry.

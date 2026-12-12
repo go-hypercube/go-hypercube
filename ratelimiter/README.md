@@ -116,7 +116,7 @@ Auth uses this interface for its IP, identifier, MFA enrollment, and send budget
 Supply `auth.Options.NewRateLimiter(namespace, policy)` using your selected driver;
 auth constructs reusable instances and performs admissions outside its retryable
 transactions. The application owns migrations and periodic driver cleanup.
-See [auth rate limiting](../auth/README.md#rate-limiting) for policies and setup.
+See [auth rate limiting](https://github.com/go-hypercube/hypercube-auth/blob/main/README.md#rate-limiting) for policies and setup.
 
 ## Running the backend test matrix
 

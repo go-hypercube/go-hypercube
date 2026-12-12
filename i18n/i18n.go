@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path"
 	"slices"
-	"strings"
 	"sync"
 
 	goi18n "github.com/nicksnyder/go-i18n/v2/i18n"
@@ -50,6 +48,12 @@ type Options struct {
 // Translator owns a frozen bundle safe for concurrent translation. Construct a new
 // instance to change catalogs; neither the bundle nor its messages are exposed.
 type Translator struct {
+	// defaults retains frozen framework and plugin message definitions.
+	defaults catalogSnapshot
+	// defaultLayers records plugin snapshots so repeated registration is idempotent.
+	defaultLayers []catalogSnapshot
+	// overrides retains frozen application definitions, which always win.
+	overrides catalogSnapshot
 	// bundles isolates exact catalog languages from go-i18n regional rematching.
 	bundles map[language.Tag]*goi18n.Bundle
 	// messages records which languages explicitly define each key.
@@ -69,13 +73,35 @@ func New(options Options) (*Translator, error) {
 	if locale == language.Und {
 		locale = language.English
 	}
-	t := &Translator{bundles: make(map[language.Tag]*goi18n.Bundle), messages: make(map[language.Tag]map[string]bool), defaultLocale: locale}
-	if err := t.load(catalogs); err != nil {
+	defaults, err := readCatalogs(catalogs)
+	if err != nil {
 		return nil, err
 	}
+	overrides := catalogSnapshot{}
 	if options.Catalogs != nil {
-		if err := t.load(options.Catalogs); err != nil {
+		overrides, err = readCatalogs(options.Catalogs)
+		if err != nil {
 			return nil, err
+		}
+	}
+	return newTranslator(locale, defaults, overrides, []catalogSnapshot{defaults})
+}
+
+// newTranslator builds independent bundles from validated, immutable snapshots.
+func newTranslator(locale language.Tag, defaults, overrides catalogSnapshot, layers []catalogSnapshot) (*Translator, error) {
+	t := &Translator{defaults: defaults, defaultLayers: layers, overrides: overrides, bundles: make(map[language.Tag]*goi18n.Bundle), messages: make(map[language.Tag]map[string]bool), defaultLocale: locale}
+	for _, layer := range []catalogSnapshot{defaults, overrides} {
+		for tag, messages := range layer {
+			if t.bundles[tag] == nil {
+				t.bundles[tag] = goi18n.NewBundle(tag)
+				t.messages[tag] = make(map[string]bool)
+			}
+			for id, message := range messages {
+				if err := t.bundles[tag].AddMessages(tag, &message); err != nil {
+					return nil, fmt.Errorf("load translation %q: %w", id, err)
+				}
+				t.messages[tag][id] = true
+			}
 		}
 	}
 	if len(t.messages[locale]) == 0 {
@@ -94,54 +120,6 @@ func New(options Options) (*Translator, error) {
 	}
 	t.matcher = language.NewMatcher(t.tags)
 	return t, nil
-}
-
-// load reads sorted JSON files and eagerly parses every plural template.
-func (t *Translator) load(source fs.FS) error {
-	return fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return fmt.Errorf("read translation catalog %q: %w", name, err)
-		}
-		if entry.IsDir() || path.Ext(name) != ".json" {
-			return nil
-		}
-		stem := strings.TrimSuffix(path.Base(name), ".json")
-		localeName := stem[strings.LastIndex(stem, ".")+1:]
-		locale, err := language.Parse(localeName)
-		if err != nil || locale == language.Und {
-			return fmt.Errorf("invalid catalog locale %q", name)
-		}
-		data, err := fs.ReadFile(source, name)
-		if err != nil {
-			return fmt.Errorf("read translation catalog %q: %w", name, err)
-		}
-		file, err := goi18n.ParseMessageFileBytes(data, name, nil)
-		if err != nil {
-			return fmt.Errorf("parse translation catalog %q: %w", name, err)
-		}
-		if t.bundles[locale] == nil {
-			t.bundles[locale] = goi18n.NewBundle(locale)
-		}
-		if err := t.bundles[locale].AddMessages(locale, file.Messages...); err != nil {
-			return fmt.Errorf("load translation catalog %q: %w", name, err)
-		}
-		if t.messages[locale] == nil {
-			t.messages[locale] = make(map[string]bool)
-		}
-		parser := &i18ntemplate.TextParser{Option: "missingkey=error"}
-		for _, message := range file.Messages {
-			if message.ID == "" {
-				return fmt.Errorf("empty message ID in %q", name)
-			}
-			for _, text := range []string{message.Zero, message.One, message.Two, message.Few, message.Many, message.Other} {
-				if _, err := parser.Parse(text, message.LeftDelim, message.RightDelim); err != nil {
-					return fmt.Errorf("parse translation %q in %q: %w", message.ID, name, err)
-				}
-			}
-			t.messages[locale][message.ID] = true
-		}
-		return nil
-	})
 }
 
 // Default returns the shared built-in translator, or a shipped-catalog startup error.

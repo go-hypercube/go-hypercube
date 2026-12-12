@@ -111,6 +111,9 @@ func (app *App) setup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := app.initTranslations(ctx); err != nil {
+		return err
+	}
 	for _, p := range app.plugins {
 		if err := ctx.Err(); err != nil {
 			return err

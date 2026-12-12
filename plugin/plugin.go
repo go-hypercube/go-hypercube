@@ -56,9 +56,3 @@ type DependencyDesc struct {
 	ID      string
 	Version string
 }
-
-// Shutdowner releases resources owned by a plugin, including goroutines. Hooks
-// must honor ctx and tolerate cleanup after partially completed Register or Boot.
-type Shutdowner interface {
-	Shutdown(ctx context.Context, app *App) error
-}

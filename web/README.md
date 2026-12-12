@@ -131,7 +131,7 @@ See [localization](../i18n/README.md) for application catalog overrides,
 messages are translated after redirects, using the destination request's locale.
 
 CSRF tokens are accepted from `_token` or `X-CSRF-Token`. CSRF rejection returns
-403. CORS is available as opt-in middleware. The optional [auth package](../auth/README.md) provides authentication. Database
+403. CORS is available as opt-in middleware. The optional [hypercube-auth plugin](https://github.com/go-hypercube/hypercube-auth/blob/main/README.md) provides authentication. Database
 model binding, a template compiler, and a project generator are not included.
 
 ## Configuration and ownership
