@@ -54,7 +54,7 @@ type App struct {
 	queue     queue.Queue
 	scheduler *scheduler.Scheduler
 
-	// services stores shared instances bound and resolved by type and optional name.
+ 
 	services *container.ServiceContainer
 
 	logger *slog.Logger
