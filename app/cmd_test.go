@@ -78,3 +78,29 @@ func TestRunCommandContext(t *testing.T) {
 	_, err = app.RunCommand(canceled, "owner", "context")
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+// argumentCommand checks that command arguments are per-invocation snapshots.
+type argumentCommand struct{}
+
+func (argumentCommand) Name() string { return "arguments" }
+
+func (argumentCommand) Run(_ context.Context, scope *cmd.App) (any, error) {
+	arguments := scope.Args()
+	if len(arguments) > 0 {
+		arguments[0] = "changed"
+	}
+	return scope.Args(), nil
+}
+
+func TestRunCommandArgumentsAreDetached(t *testing.T) {
+	a, _ := newMockApp(t, "postgres")
+	require.NoError(t, a.RegisterCommand(argumentCommand{}))
+	arguments := []string{"--user", "user-1"}
+	result, err := a.RunCommand(t.Context(), "owner", "arguments", arguments...)
+	require.NoError(t, err)
+	require.Equal(t, []string{"--user", "user-1"}, result)
+	require.Equal(t, []string{"--user", "user-1"}, arguments)
+	result, err = a.RunCommand(t.Context(), "owner", "arguments")
+	require.NoError(t, err)
+	require.Empty(t, result)
+}

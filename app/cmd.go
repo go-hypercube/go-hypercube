@@ -65,7 +65,8 @@ func (app *App) registerCommandForNamespace(namespace string, cmds ...cmd.Comman
 // it returns whatever value and error the command's Run method produces,
 // letting commands hand back arbitrary results (e.g. a report struct, a
 // count, a generated ID) to the caller of RunCommand.
-func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (result any, err error) {
+// Optional args are copied into the command scope and exposed through cmd.App.Args.
+func (app *App) RunCommand(ctx context.Context, namespace, cmdName string, args ...string) (result any, err error) {
 	action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any { return cmd.Event{Operation: op, Namespace: namespace, Name: cmdName} })
 	defer action.End(ctx, &err)
 	if err := app.executionError(); err != nil {
@@ -82,6 +83,7 @@ func (app *App) RunCommand(ctx context.Context, namespace, cmdName string) (resu
 	}
 	return command.Run(ctx, cmd.NewAppForCmd(
 		&cmd.Options{
+			Args:            args,
 			Cmd:             command,
 			Events:          app.eventClient(namespace),
 			Database:        app.database,
