@@ -3,6 +3,7 @@ package cmd
 import (
 	"database/sql"
 	"log/slog"
+	"slices"
 
 	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/database"
@@ -14,6 +15,8 @@ import (
 // App supplies shared dependencies for an executing command.
 type App struct {
 	cmd Command
+	// args is a detached argument snapshot for this invocation.
+	args []string
 
 	DB      *sql.DB
 	Dialect database.Dialect
@@ -32,6 +35,8 @@ type App struct {
 
 // Options supplies the host application's dependencies for a command scope.
 type Options struct {
+	// Args contains arguments for this invocation, copied by construction.
+	Args []string
 	// Storage supplies the host application's disk manager; drivers remain caller-owned.
 	Storage *storage.Manager
 	// Events is the application-owned notification client.
@@ -47,6 +52,7 @@ type Options struct {
 // NewAppForCmd copies supplied dependencies without creating defaults.
 func NewAppForCmd(op *Options) *App {
 	return &App{
+		args:      slices.Clone(op.Args),
 		Dialect:   op.DatabaseDialect,
 		cmd:       op.Cmd,
 		DB:        op.Database,
@@ -57,3 +63,6 @@ func NewAppForCmd(op *Options) *App {
 		storage:   op.Storage,
 	}
 }
+
+// Args returns a detached copy of this invocation's command arguments.
+func (app *App) Args() []string { return slices.Clone(app.args) }
