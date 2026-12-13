@@ -54,7 +54,6 @@ type App struct {
 	queue     queue.Queue
 	scheduler *scheduler.Scheduler
 
- 
 	services *container.ServiceContainer
 
 	logger *slog.Logger
