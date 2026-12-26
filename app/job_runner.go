@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/job"
+	"github.com/go-hypercube/go-hypercube/job/payload"
 	"github.com/go-hypercube/go-hypercube/queue"
 )
 
@@ -79,7 +80,7 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 		return context.WithTimeout(context.WithoutCancel(ctx), budget.settlement)
 	}
 
-	j, ok := app.lookupJob(msg.Namespace, msg.JobName)
+	j, required, ok := app.lookupJobPolicy(msg.Namespace, msg.JobName)
 	if !ok {
 		cause := fmt.Errorf("job %q not registered in namespace %q", msg.JobName, msg.Namespace)
 		app.logger.Error(
@@ -95,11 +96,49 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 
 	attempt := newJobAttempt(ctx, app.queue, msg, started, op.JobTimeout, budget.handler)
 	defer attempt.close()
+	prepared, prepErr := app.preparePayload(attempt.ctx, msg, required)
+	sensitive := required || msg.PayloadEncoding == queue.PayloadEncodingEncrypted
+	if prepErr != nil {
+		attempt.close()
+		events.emit(JobEventPayloadRejected, time.Now(), events.errorText(prepErr))
+		settleCtx, cancel := settle()
+		defer cancel()
+		policy := job.RetryPolicyFor(j)
+		unknown := errors.Is(prepErr, payload.ErrUnknownKey)
+		canceled := errors.Is(prepErr, context.Canceled) || errors.Is(prepErr, context.DeadlineExceeded)
+		limit := policy.MaxAttempts()
+		if unknown {
+			limit = min(5, max(1, limit))
+		}
+		if (unknown || canceled) && msg.Attempt < limit {
+			msg.Delay = policy.Backoff(msg.Attempt)
+			if unknown {
+				msg.Delay = min(5*time.Minute, max(time.Second, msg.Delay))
+			}
+			app.reportJobSettlement(events, msg, JobEventRetried, JobSettlementRetry, events.errorText(prepErr), app.queue.Retry(settleCtx, msg))
+		} else {
+			app.reportJobSettlement(events, msg, JobEventDeadLettered, JobSettlementDeadLetter, events.errorText(prepErr), app.deadLetter(settleCtx, msg, prepErr))
+		}
+		return nil
+	}
 	scope := app.forJob(j, msg, attempt.extendVisibility)
 	events.emit(JobEventHandlerStarted, time.Now(), "")
-	runErr := handleJob(attempt.ctx, j, scope, msg.Payload)
+	runErr := handleJob(attempt.ctx, j, scope, prepared)
 	finished := time.Now()
 	attempt.close()
+	permanent := job.IsPermanent(runErr)
+	if sensitive && runErr != nil {
+		switch {
+		case errors.Is(runErr, ErrJobPanicked):
+			runErr = errors.New("protected_job_panic")
+		case errors.Is(runErr, context.Canceled), errors.Is(runErr, context.DeadlineExceeded):
+			runErr = errors.New("protected_job_canceled")
+		case permanent:
+			runErr = errors.New("protected_job_permanent_failure")
+		default:
+			runErr = errors.New("protected_job_handler_failure")
+		}
+	}
 	failure := events.errorText(runErr)
 	events.emit(JobEventHandlerFinished, finished, failure)
 	var panicErr *JobPanicError
@@ -117,7 +156,6 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 	}
 
 	policy := job.RetryPolicyFor(j)
-	permanent := job.IsPermanent(runErr)
 	if permanent || msg.Attempt >= policy.MaxAttempts() {
 		reason := "job exhausted retries, dead-lettering"
 		if permanent {

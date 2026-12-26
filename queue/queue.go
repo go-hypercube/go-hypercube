@@ -79,11 +79,11 @@ import (
 // alias driver-owned storage or any Message returned by an earlier delivery.
 // While processing that delivery, the caller MAY modify Payload, Extra, and
 // Delay. The caller MUST NOT modify ID, QueueName, Namespace, JobName, Attempt,
-// VisibilityTimeout, or DriverData. This is a caller precondition: if the caller
-// modifies a protected field, subsequent behavior for that delivery is
-// unspecified. A driver MAY reject such a call with ErrInvalidArgument or
-// ErrNotFound, but is not required to detect, repair, or compensate for the
-// caller's mutation.
+// VisibilityTimeout, PayloadEncoding, or DriverData. This is a caller
+// precondition: if the caller modifies a protected field, subsequent behavior
+// for that delivery is unspecified. A driver MAY reject such a call with
+// ErrInvalidArgument or ErrNotFound, but is not required to detect, repair,
+// or compensate for the caller's mutation.
 //
 // The caller MUST give the driver exclusive access to a delivery while Ack,
 // Retry, DeadLetter, or ExtendVisibility is executing and MUST NOT concurrently
@@ -329,8 +329,20 @@ type Queue interface {
 	DeadLetter(ctx context.Context, msgs ...*Message) error
 }
 
+// PayloadEncoding is opaque transport metadata; drivers preserve unknown values.
+type PayloadEncoding uint8
+
+const (
+	// PayloadEncodingPlaintext identifies ordinary application bytes.
+	PayloadEncodingPlaintext PayloadEncoding = 0
+	// PayloadEncodingEncrypted identifies a protected job payload envelope.
+	PayloadEncodingEncrypted PayloadEncoding = 1
+)
+
 // Message is a unit of work traveling through a queue.
 type Message struct {
+	// PayloadEncoding must be set before Push and preserved after Pop, including redrive.
+	PayloadEncoding PayloadEncoding
 	// ID identifies this logical message and is globally unique across all queues
 	// within a driver instance or configured isolation namespace. Push assigns a
 	// collision-resistant ID when this field is empty. A caller that supplies an
@@ -437,7 +449,7 @@ type RedriveProvider interface {
 	// (0, nil). Message selection and ordering are driver-dependent unless a
 	// concrete driver explicitly provides a stronger guarantee.
 	//
-	// Redrive preserves each logical message's ID, QueueName, Namespace, JobName,
+	// Redrive preserves each logical message's PayloadEncoding, ID, QueueName, Namespace, JobName,
 	// Payload, Extra, and VisibilityTimeout. It resets Attempt and Delay to zero
 	// and clears DriverData before making the message immediately eligible in the
 	// active queue. The next Pop therefore returns Attempt == 1 with new

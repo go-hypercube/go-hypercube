@@ -223,3 +223,6 @@ go test -race -count=1 -timeout=5m -v ./...
 Live suites use unique namespaces or resource names and bounded contexts. Cleanup removes only test-owned resources; shared adapter schema tables remain. To check repeatability, run the same command with `-count=2`. Container checks require Docker-capable execution or GitHub Actions.
 
 Use dedicated test databases without auth/session tables or framework history tables (`hypercube_migrations`, `hypercube_seeders`, `hypercube_seeder_claims`). The history suite refuses pre-existing framework history before registering cleanup. PostgreSQL/MySQL reuse migration-history and seeder-claim scenarios; transactional DDL assertions remain SQLite-specific because MySQL implicitly commits DDL. Also run `make test`.
+
+Job payload encryption, persistent key configuration, policy, protocol, and rotation
+are documented in [job/payload](job/payload/README.md).

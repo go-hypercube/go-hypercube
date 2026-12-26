@@ -16,6 +16,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
 	"github.com/go-hypercube/go-hypercube/job"
+	"github.com/go-hypercube/go-hypercube/job/payload"
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/go-hypercube/go-hypercube/namespaced"
 	"github.com/go-hypercube/go-hypercube/plugin"
@@ -50,6 +51,10 @@ type App struct {
 	seeders    namespaced.NamespacedSlice[seeder.Seeder]
 	cmds       namespaced.NamespacedSlice[cmd.Command]
 	jobs       namespaced.NamespacedSlice[job.Job]
+	// jobRegistrations snapshots identity and encryption policy under stateMu.
+	jobRegistrations map[[2]string]jobRegistration
+	// payloadProtector is immutable shared payload protection.
+	payloadProtector *payload.Protector
 
 	queue     queue.Queue
 	scheduler *scheduler.Scheduler
@@ -85,6 +90,14 @@ func New(op *Options) (*App, error) {
 	if err := op.validate(); err != nil {
 		return nil, err
 	}
+	protector := op.JobPayloadEncryption
+	if protector == nil {
+		var err error
+		protector, err = payload.FromConfig(op.Config)
+		if err != nil {
+			return nil, err
+		}
+	}
 	translator := op.Translator
 	if translator == nil {
 		var err error
@@ -112,17 +125,18 @@ func New(op *Options) (*App, error) {
 		files = &storage.Manager{}
 	}
 	application := &App{
-		events:    events,
-		config:    op.Config,
-		database:  op.Database,
-		dialect:   op.DatabaseDialect,
-		cache:     op.Cache,
-		logger:    op.Logger,
-		queue:     op.Queue,
-		services:  container.NewServiceContainer(),
-		scheduler: op.Scheduler,
-		sessions:  sessions,
-		storage:   files,
+		events:           events,
+		payloadProtector: protector,
+		config:           op.Config,
+		database:         op.Database,
+		dialect:          op.DatabaseDialect,
+		cache:            op.Cache,
+		logger:           op.Logger,
+		queue:            op.Queue,
+		services:         container.NewServiceContainer(),
+		scheduler:        op.Scheduler,
+		sessions:         sessions,
+		storage:          files,
 	}
 	application.translator.Store(translator)
 	return application, nil
@@ -142,6 +156,8 @@ func (app *App) Translator() *i18n.Translator { return app.translator.Load() }
 
 // Options supplies application dependencies and optional shared service overrides.
 type Options struct {
+	// JobPayloadEncryption overrides all JOB_PAYLOAD configuration when supplied.
+	JobPayloadEncryption *payload.Protector
 	// Storage optionally supplies immutable typed disk registrations. The caller
 	// owns each driver; nil selects an empty manager without a default disk.
 	Storage *storage.Manager

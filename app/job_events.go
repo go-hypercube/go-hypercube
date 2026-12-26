@@ -13,6 +13,8 @@ import (
 type JobEventKind string
 
 const (
+	// JobEventPayloadRejected records preparation failure before settlement.
+	JobEventPayloadRejected JobEventKind = "payload_rejected"
 	// JobEventPopped records a delivery received from the queue.
 	JobEventPopped JobEventKind = "popped"
 	// JobEventHandlerStarted records that the worker is about to invoke the handler.
