@@ -9,6 +9,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
 	"github.com/go-hypercube/go-hypercube/job"
+	payloadcrypto "github.com/go-hypercube/go-hypercube/job/payload"
 	"github.com/go-hypercube/go-hypercube/namespaced"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/google/uuid"
@@ -29,9 +30,28 @@ func (app *App) Jobs() namespaced.NamespacedSlice[job.Job] {
 
 // lookupJob reads registrations under their lock; callers execute the job unlocked.
 func (app *App) lookupJob(namespace, name string) (job.Job, bool) {
+	j, _, ok := app.lookupJobPolicy(namespace, name)
+	return j, ok
+}
+
+// jobRegistration retains registration-time identity and policy.
+type jobRegistration struct {
+	// job supplies live handler behavior.
+	job job.Job
+	// index locates the public registration list entry.
+	index int
+	// required snapshots the optional policy.
+	required bool
+}
+
+// lookupJobPolicy reads the job and policy in one locked snapshot.
+func (app *App) lookupJobPolicy(namespace, name string) (job.Job, bool, bool) {
 	app.stateMu.Lock()
 	defer app.stateMu.Unlock()
-	return app.jobs.Get(namespace, name)
+	if r, ok := app.jobRegistrations[[2]string{namespace, name}]; ok {
+		return r.job, r.required || app.payloadProtector.RequireAll(), true
+	}
+	return nil, false, false
 }
 
 // RegisterJob registers jobs under the framework's own reserved namespace, as
@@ -50,29 +70,39 @@ func (app *App) RegisterJob(jobs ...job.Job) error {
 // (namespace, name) replaces the existing entry in place.
 func (app *App) registerJobForNamespace(namespace string, jobs ...job.Job) error {
 	// Validate the full batch before replacing or adding any registrations.
-	for _, j := range jobs {
+	registrations := make([]jobRegistration, len(jobs))
+	names := make([]string, len(jobs))
+	for i, j := range jobs {
 		if reflectutil.IsNil(j) {
 			return fmt.Errorf("register job in namespace %q: %w", namespace, job.ErrNilJob)
 		}
-		if j.Name() == "" {
+		names[i] = j.Name()
+		if names[i] == "" {
 			return fmt.Errorf("register job in namespace %q: %w", namespace, job.ErrEmptyName)
 		}
+		required := job.PayloadEncryptionRequiredFor(j)
+		if (required || app.payloadProtector.RequireAll()) && !app.payloadProtector.Enabled() {
+			return payloadcrypto.ErrUnavailable
+		}
+		registrations[i] = jobRegistration{job: j, required: required}
 	}
-	for _, j := range jobs {
-		namespaced := job.NewNamespaced(namespace, j)
+	if app.jobRegistrations == nil {
+		app.jobRegistrations = make(map[[2]string]jobRegistration)
+	}
+	for n, j := range jobs {
+		key := [2]string{namespace, names[n]}
+		entry := registrations[n]
+		registered := job.NewNamespaced(namespace, j)
+		if previous, ok := app.jobRegistrations[key]; ok {
+			entry.index = previous.index
+			app.jobs[entry.index] = registered
+		} else {
+			entry.index = len(app.jobs)
+			app.jobs = append(app.jobs, registered)
+		}
+		app.jobRegistrations[key] = entry
+	}
 
-		replaced := false
-		for i, existing := range app.jobs {
-			if existing.Namespace == namespace && existing.Item.Name() == j.Name() {
-				app.jobs[i] = namespaced
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			app.jobs = append(app.jobs, namespaced)
-		}
-	}
 	return nil
 }
 
@@ -93,7 +123,7 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	if err := app.executionError(); err != nil {
 		return err
 	}
-	j, ok := app.lookupJob(namespace, jobName)
+	j, required, ok := app.lookupJobPolicy(namespace, jobName)
 	if !ok {
 		return fmt.Errorf("job %q not found in namespace %q", jobName, namespace)
 	}
@@ -118,6 +148,14 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 		Delay:             config.Delay,
 		Payload:           payload,
 		VisibilityTimeout: visibilityTimeout,
+	}
+	if required {
+		protected, err := app.payloadProtector.Seal(ctx, payloadMetadata(msg), payload)
+		if err != nil {
+			return err
+		}
+		msg.Payload = protected
+		msg.PayloadEncoding = queue.PayloadEncodingEncrypted
 	}
 	if err := app.queue.Push(ctx, msg); err != nil {
 		return fmt.Errorf("dispatch job %q in namespace %q: %w", jobName, namespace, err)
