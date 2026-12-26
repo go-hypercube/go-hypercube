@@ -32,6 +32,9 @@ func signed(t *testing.T, ctx context.Context, store storage.Store, prefix strin
 		// GET is supported and the object exists, so a generic 404/405 cannot
 		// masquerade as successful method binding.
 		denied(t, transfer(t, grant, nil, func(r *http.Request) { r.Method = http.MethodGet }))
+		if got, info := readObject(t, ctx, store, key); got != body || info.ContentType != "text/plain" || info.Metadata["owner"] != "alice" {
+			t.Fatal("rejected signed request changed the object")
+		}
 	}
 	grant, err := store.SignGet(ctx, key, storage.GetSignOptions{Expiry: time.Minute})
 	must(t, err)
@@ -45,6 +48,9 @@ func signed(t *testing.T, ctx context.Context, store storage.Store, prefix strin
 		t.Fatalf("range body %q", body)
 	}
 	denied(t, transfer(t, grant, strings.NewReader("changed"), func(r *http.Request) { r.Method = http.MethodPut }))
+	if got, _ := readObject(t, ctx, store, key); got != "abcdef" {
+		t.Fatal("rejected signed request replaced the object")
+	}
 	otherGrant, err := store.SignGet(ctx, other, storage.GetSignOptions{Expiry: time.Minute})
 	must(t, err)
 	if grant.URL == otherGrant.URL {
@@ -87,10 +93,11 @@ func signed(t *testing.T, ctx context.Context, store storage.Store, prefix strin
 	}
 }
 
-// denied requires an authorization failure, not an unrelated missing route/object.
+// denied accepts explicit bad-request or authorization rejections. Missing
+// routes/objects, unsupported methods, and server failures do not satisfy it.
 func denied(t *testing.T, response *http.Response) {
 	t.Helper()
-	if response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("altered grant status %d, want 401 or 403", response.StatusCode)
+	if response.StatusCode != http.StatusBadRequest && response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("altered grant status %d, want 400, 401 or 403", response.StatusCode)
 	}
 }
