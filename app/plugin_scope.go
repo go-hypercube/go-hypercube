@@ -26,6 +26,9 @@ func (app *App) forPlugin(p plugin.Plugin) *plugin.App {
 			Sessions:        app.sessions,
 			Translator:      app.Translator(),
 			Storage:         app.storage,
+			ValidateDispatch: func(name string, requirements job.DispatchRequirements) error {
+				return app.validateDispatch(namespace, name, requirements)
+			},
 			Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
 				return app.dispatch(ctx, namespace, name, payload, config)
 			},

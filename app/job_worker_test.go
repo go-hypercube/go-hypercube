@@ -199,8 +199,10 @@ func TestJobDispatchContextErrorsAndIsolation(t *testing.T) {
 	require.ErrorIs(t, handlerApp.Dispatch(t.Context(), "shared", nil, job.DispatchConfig{}), q.err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, handlerApp.Dispatch(ctx, "shared", nil, job.DispatchConfig{}), context.Canceled)
-	require.Equal(t, ctx, q.contexts[len(q.contexts)-1])
+	err = handlerApp.Dispatch(ctx, "shared", nil, job.DispatchConfig{})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, job.ErrDispatchUnavailable)
+	require.Len(t, q.contexts, 2, "canceled work must fail before queue submission")
 }
 
 func TestJobRegistrationValidation(t *testing.T) {

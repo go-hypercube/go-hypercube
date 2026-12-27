@@ -115,7 +115,7 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 			if unknown {
 				msg.Delay = min(5*time.Minute, max(time.Second, msg.Delay))
 			}
-			app.reportJobSettlement(events, msg, JobEventRetried, JobSettlementRetry, events.errorText(prepErr), app.queue.Retry(settleCtx, msg))
+			app.reportJobSettlement(events, msg, JobEventRetried, JobSettlementRetry, events.errorText(prepErr), app.settleQueue(settleCtx, msg, JobSettlementRetry))
 		} else {
 			app.reportJobSettlement(events, msg, JobEventDeadLettered, JobSettlementDeadLetter, events.errorText(prepErr), app.deadLetter(settleCtx, msg, prepErr))
 		}
@@ -130,19 +130,19 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 	if sensitive && runErr != nil {
 		switch {
 		case errors.Is(runErr, ErrJobPanicked):
-			runErr = errors.New("protected_job_panic")
+			runErr = protectedDiagnostic("protected_job_panic", runErr)
 		case errors.Is(runErr, context.Canceled), errors.Is(runErr, context.DeadlineExceeded):
-			runErr = errors.New("protected_job_canceled")
+			runErr = protectedDiagnostic("protected_job_canceled", runErr)
 		case permanent:
-			runErr = errors.New("protected_job_permanent_failure")
+			runErr = protectedDiagnostic("protected_job_permanent_failure", runErr)
 		default:
-			runErr = errors.New("protected_job_handler_failure")
+			runErr = protectedDiagnostic("protected_job_handler_failure", runErr)
 		}
 	}
 	failure := events.errorText(runErr)
 	events.emit(JobEventHandlerFinished, finished, failure)
 	var panicErr *JobPanicError
-	if errors.As(runErr, &panicErr) {
+	if !sensitive && errors.As(runErr, &panicErr) {
 		app.logger.Error("job panicked", "namespace", msg.Namespace, "job", msg.JobName, "err", panicErr, "stack", string(panicErr.Stack))
 	}
 
@@ -151,7 +151,7 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 	ctx, settleCancel := settle()
 	defer settleCancel()
 	if runErr == nil {
-		app.reportJobSettlement(events, msg, JobEventAcked, JobSettlementAck, "", app.queue.Ack(ctx, msg))
+		app.reportJobSettlement(events, msg, JobEventAcked, JobSettlementAck, "", app.settleQueue(ctx, msg, JobSettlementAck))
 		return nil
 	}
 
@@ -173,6 +173,6 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 	}
 
 	msg.Delay = policy.Backoff(msg.Attempt)
-	app.reportJobSettlement(events, msg, JobEventRetried, JobSettlementRetry, failure, app.queue.Retry(ctx, msg))
+	app.reportJobSettlement(events, msg, JobEventRetried, JobSettlementRetry, failure, app.settleQueue(ctx, msg, JobSettlementRetry))
 	return nil
 }
