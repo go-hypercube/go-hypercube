@@ -151,6 +151,38 @@ jobs:
         with:
           repository: go-hypercube/hypercube-ratelimiter-valkey
           path: hypercube-ratelimiter-valkey
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-notification
+          path: hypercube-notification
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-mail
+          path: hypercube-mail
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-sms
+          path: hypercube-sms
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-broadcast
+          path: hypercube-broadcast
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-broadcast-memory
+          path: hypercube-broadcast-memory
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-queue-sql
+          path: hypercube-queue-sql
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-queue-memory
+          path: hypercube-queue-memory
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-cache-memory
+          path: hypercube-cache-memory
       - uses: actions/setup-go@v7
         with:
           go-version-file: "hypercube-auth/go.mod"

@@ -23,9 +23,10 @@ type SQLStore struct {
 }
 
 // NewSQLStore validates dependencies without changing the database schema.
+// Missing SQL returns an error matching database.ErrDatabaseRequired.
 func NewSQLStore(db *sql.DB, d database.Dialect) (*SQLStore, error) {
 	if db == nil {
-		return nil, fmt.Errorf("%w: database required", ErrInvalidOptions)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidOptions, database.ErrDatabaseRequired)
 	}
 	if err := d.Validate(); err != nil {
 		return nil, err
@@ -123,7 +124,7 @@ func (s *SQLStore) now() time.Time {
 // Validate checks the database and dialect before provider construction.
 func (s *SQLStore) Validate() error {
 	if s.DB == nil {
-		return fmt.Errorf("%w: database required", ErrInvalidOptions)
+		return fmt.Errorf("%w: %w", ErrInvalidOptions, database.ErrDatabaseRequired)
 	}
 	return s.Dialect.Validate()
 }

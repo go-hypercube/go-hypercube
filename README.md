@@ -226,3 +226,75 @@ Use dedicated test databases without auth/session tables or framework history ta
 
 Job payload encryption, persistent key configuration, policy, protocol, and rotation
 are documented in [job/payload](job/payload/README.md).
+
+
+## Applications without SQL
+
+Omit both `Database` and `DatabaseDialect` to run an application without a shared
+SQL connection. Config, logger, cache, and queue remain required. For example,
+with the memory cache/queue packages imported as `memorycache` and `memoryqueue`:
+
+```go
+application, err := app.New(&app.Options{
+    Config: cfg,
+    Logger: slog.Default(),
+    Cache: memorycache.New(),
+    Queue: memoryqueue.New(),
+})
+```
+
+See `go run ./examples/web` for a complete SQL-free HTTP application, including
+browser sessions and stateless API routes. No NoSQL adapter is needed for stateless
+handlers; applications can inject their external-service clients as usual.
+
+| Shared database | Dialect | Construction |
+|---|---|---|
+| nil | empty | SQL-free application |
+| nil | nonempty | `database.ErrDatabaseRequired` |
+| supplied | postgres, mysql, sqlite | SQL-enabled application |
+| supplied | empty or unsupported | `database.ErrUnsupportedDialect` |
+
+`application.DB()` and scoped plugin/command/job `DB` fields are nil in SQL-free
+applications; their dialect is empty. Supplied connections remain caller-owned.
+The framework does not open, ping, migrate, or close them during setup/shutdown.
+
+SQL-dependent plugins implement the optional `plugin.DatabaseRequirer` contract:
+
+```go
+// RequiresDatabase declares this plugin's use of shared SQL before registration.
+func (p *Plugin) RequiresDatabase() bool { return true }
+```
+
+Setup validates all declared requirements before entering plugin registration.
+Custom commands/jobs needing SQL should belong to a declaring plugin or have
+that dependency validated by their owner's setup code. The framework cannot
+infer database use inside arbitrary callbacks.
+
+Nonempty migration/seeder registration requires SQL. Host registration fails
+immediately; plugin-returned registrations fail setup and trigger normal cleanup,
+including the plugin whose registration was entered. Even a seeder that calls an
+external service needs SQL for framework run history and coordination. Empty
+registration batches and registry listings remain valid without SQL.
+
+Migration/seeder execution and SQL status APIs return an error matching
+`database.ErrDatabaseRequired` without a shared database, including empty registries.
+The documented nonpositive `RollbackSteps` no-op remains available. Existing
+lifecycle/setup errors take precedence. Inspect wrapped errors with
+`errors.Is(err, database.ErrDatabaseRequired)`; diagnostics identify the feature or
+plugin. Setup failure remains terminal for that application instance.
+
+Cache, queue, and session providers validate their own explicitly supplied
+connections. A SQL-backed provider with its own valid connection can be injected
+without a shared application database; it retains its own SQL requirement and
+resource ownership. The default session provider uses the supplied cache.
+
+`database.ErrDatabaseRequired` is shared by the application, SQL sessions, and
+SQL auth/cache/queue/rate-limiter constructors. Session configuration errors also
+match `session.ErrInvalidOptions`.
+
+Plugins can also check their scoped `DB` inside `Register` (during setup) or
+`Boot` and return `database.ErrDatabaseRequired` themselves. The application
+wraps the error with the plugin name, performs normal startup-failure cleanup,
+and preserves `errors.Is(err, database.ErrDatabaseRequired)` through subsequent
+terminal startup/execution errors. This supports dependencies selected dynamically
+by the plugin; the optional preflight declaration remains useful for known needs.

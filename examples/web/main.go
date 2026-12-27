@@ -4,10 +4,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"embed"
 	"encoding/base64"
-	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -16,11 +14,9 @@ import (
 
 	"github.com/go-hypercube/go-hypercube/app"
 	"github.com/go-hypercube/go-hypercube/config"
-	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/web"
 	memorycache "github.com/go-hypercube/hypercube-cache-memory"
 	memoryqueue "github.com/go-hypercube/hypercube-queue-memory"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 //go:embed views/*.html
@@ -33,7 +29,8 @@ func main() {
 	}
 }
 
-func run() (runErr error) {
+// run constructs a SQL-free HTTP application and serves until cancellation.
+func run() error {
 	// This example explicitly enables local HTTP. Generated production projects
 	// should supply a persistent APP_KEY and their selected resource drivers.
 	key := make([]byte, 32)
@@ -44,12 +41,7 @@ func run() (runErr error) {
 	if err != nil {
 		return err
 	}
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		return err
-	}
-	defer func() { runErr = errors.Join(runErr, db.Close()) }()
-	application, err := app.New(&app.Options{Config: cfg, Database: db, DatabaseDialect: database.SQLite, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.Default()})
+	application, err := app.New(&app.Options{Config: cfg, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.Default()})
 	if err != nil {
 		return err
 	}

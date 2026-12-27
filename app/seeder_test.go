@@ -31,7 +31,7 @@ func (s *trackingFakeSeeder) Run(ctx context.Context, _ *seeder.App) error {
 // ---- registration ----
 
 func TestRegisterSeeder(t *testing.T) {
-	app := &App{}
+	app, _ := newMockApp(t, "")
 
 	s1 := &trackingFakeSeeder{name: "0001_users"}
 	s2 := &trackingFakeSeeder{name: "0002_roles"}
@@ -48,7 +48,7 @@ func TestRegisterSeeder(t *testing.T) {
 }
 
 func TestRegisterSeederForNamespace_Appends(t *testing.T) {
-	app := &App{}
+	app, _ := newMockApp(t, "")
 
 	require.NoError(t, app.registerSeederForNamespace("pluginA", &trackingFakeSeeder{name: "0001"}))
 	require.NoError(t, app.registerSeederForNamespace("pluginB", &trackingFakeSeeder{name: "0001"}))
@@ -542,7 +542,7 @@ func TestSeedAll(t *testing.T) {
 
 func TestRegisterSeederForNamespace_OverridesExistingByName(t *testing.T) {
 	t.Run("re-registering the same (namespace, name) replaces in place, does not append", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		original := &trackingFakeSeeder{name: "0001_users"}
 		replacement := &trackingFakeSeeder{name: "0001_users"}
@@ -556,7 +556,7 @@ func TestRegisterSeederForNamespace_OverridesExistingByName(t *testing.T) {
 	})
 
 	t.Run("replacement preserves original position in registration order", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		s1 := &trackingFakeSeeder{name: "0001"}
 		s2 := &trackingFakeSeeder{name: "0002"}
@@ -574,7 +574,7 @@ func TestRegisterSeederForNamespace_OverridesExistingByName(t *testing.T) {
 	})
 
 	t.Run("same name in a different namespace is not affected", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		authSeeder := &trackingFakeSeeder{name: "init"}
 		billingSeeder := &trackingFakeSeeder{name: "init"}
@@ -594,7 +594,7 @@ func TestRegisterSeederForNamespace_OverridesExistingByName(t *testing.T) {
 	})
 
 	t.Run("GetSeeder returns the replacement after override", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		original := &trackingFakeSeeder{name: "0001"}
 		replacement := &trackingFakeSeeder{name: "0001"}
@@ -630,7 +630,7 @@ func TestRegisterSeederForNamespace_OverridesExistingByName(t *testing.T) {
 	})
 
 	t.Run("registering multiple seeders in one call, one of which overrides", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		existing := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("auth", existing))
@@ -655,7 +655,7 @@ func TestRegisterSeederForNamespace_OverridesExistingByName(t *testing.T) {
 
 func TestOrderedSeederNamespaces(t *testing.T) {
 	t.Run("plugins first in dependency order, then remaining sorted", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		app.plugins = []plugin.Plugin{
 			&fakePlugin{name: "pluginB"},
 			&fakePlugin{name: "pluginA"}, // order must be preserved
@@ -671,7 +671,7 @@ func TestOrderedSeederNamespaces(t *testing.T) {
 	})
 
 	t.Run("plugin with no registered seeders is skipped", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		app.plugins = []plugin.Plugin{&fakePlugin{name: "pluginA"}}
 		require.NoError(t, app.registerSeederForNamespace(hostAppNamespace, &trackingFakeSeeder{name: "0001"}))
 
@@ -680,7 +680,7 @@ func TestOrderedSeederNamespaces(t *testing.T) {
 	})
 
 	t.Run("no plugins, only sorted remainder", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		require.NoError(t, app.registerSeederForNamespace("billing", &trackingFakeSeeder{name: "0001"}))
 		require.NoError(t, app.registerSeederForNamespace("auth", &trackingFakeSeeder{name: "0001"}))
 
@@ -689,7 +689,7 @@ func TestOrderedSeederNamespaces(t *testing.T) {
 	})
 
 	t.Run("no seeders registered at all", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		app.plugins = []plugin.Plugin{&fakePlugin{name: "pluginA"}}
 
 		_, got := app.groupedSeeders()

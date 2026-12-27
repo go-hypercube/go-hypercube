@@ -19,7 +19,9 @@ import (
 type App struct {
 	job Job
 
-	DB      *sql.DB
+	// DB is the caller-owned shared SQL connection; it may be nil in SQL-free scopes.
+	DB *sql.DB
+	// Dialect is empty when the shared SQL connection is absent.
 	Dialect database.Dialect
 	Cache   cache.Cache
 
@@ -45,13 +47,15 @@ type Options struct {
 	// Storage supplies the host application's disk manager; drivers remain caller-owned.
 	Storage *storage.Manager
 	// Events is the application-owned notification client.
-	Events          *event.Client
+	Events *event.Client
+	// DatabaseDialect is empty when Database is nil.
 	DatabaseDialect database.Dialect
 	Job             Job
-	Database        *sql.DB
-	Cache           cache.Cache
-	Logger          *slog.Logger
-	Container       *container.ServiceContainer
+	// Database is the optional, caller-owned shared SQL connection.
+	Database  *sql.DB
+	Cache     cache.Cache
+	Logger    *slog.Logger
+	Container *container.ServiceContainer
 	// Dispatch enqueues a job in the running job's namespace. Supplied by the framework.
 	Dispatch func(context.Context, string, []byte, DispatchConfig) error
 	// ExtendVisibility renews the running delivery. Supplied by the framework.

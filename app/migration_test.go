@@ -22,7 +22,7 @@ import (
 // ---- registration ----
 
 func TestRegisterMigration(t *testing.T) {
-	app := &App{}
+	app, _ := newMockApp(t, "")
 
 	m1 := &migration.Migration{MigrationName: "0001_a", Up: []string{"up1"}, Down: []string{"down1"}}
 	m2 := &migration.Migration{MigrationName: "0002_b", Up: []string{"up2"}, Down: []string{"down2"}}
@@ -49,7 +49,7 @@ func TestRegisterMigrationFromFsUsesDatabaseDialect(t *testing.T) {
 }
 
 func TestRegisterMigrationForNamespace_Appends(t *testing.T) {
-	app := &App{}
+	app, _ := newMockApp(t, "")
 
 	require.NoError(t, app.registerMigrationForNamespace("pluginA",
 		&migration.Migration{MigrationName: "0001"}))
@@ -651,7 +651,7 @@ func TestMigrateAllUp(t *testing.T) {
 
 func TestOrderedMigrationNamespaces(t *testing.T) {
 	t.Run("plugins first in dependency order, then remaining sorted", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		app.plugins = []plugin.Plugin{
 			&fakePlugin{name: "pluginB"},
 			&fakePlugin{name: "pluginA"}, // deliberately not alpha: order must be preserved
@@ -669,7 +669,7 @@ func TestOrderedMigrationNamespaces(t *testing.T) {
 	})
 
 	t.Run("plugin with no registered migrations is skipped", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		app.plugins = []plugin.Plugin{
 			&fakePlugin{name: "pluginA"}, // has no migrations registered
 		}
@@ -680,7 +680,7 @@ func TestOrderedMigrationNamespaces(t *testing.T) {
 	})
 
 	t.Run("no plugins, only sorted remainder", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		require.NoError(t, app.registerMigrationForNamespace("billing", &migration.Migration{MigrationName: "0001"}))
 		require.NoError(t, app.registerMigrationForNamespace("auth", &migration.Migration{MigrationName: "0001"}))
 
@@ -689,7 +689,7 @@ func TestOrderedMigrationNamespaces(t *testing.T) {
 	})
 
 	t.Run("no migrations registered at all", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		app.plugins = []plugin.Plugin{&fakePlugin{name: "pluginA"}}
 
 		got := app.orderedMigrationNamespaces()
@@ -985,7 +985,7 @@ func TestMigrationState(t *testing.T) {
 
 func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	t.Run("second registration of the same (namespace, name) is rejected", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		require.NoError(t, app.registerMigrationForNamespace("auth",
 			&migration.Migration{MigrationName: "0001_init"}))
 
@@ -997,7 +997,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("existing registration is left untouched after a rejected duplicate", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		original := &migration.Migration{MigrationName: "0001_init", Up: []string{"create table a"}}
 		require.NoError(t, app.registerMigrationForNamespace("auth", original))
 
@@ -1011,7 +1011,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("same name in a different namespace does not collide", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		require.NoError(t, app.registerMigrationForNamespace("auth",
 			&migration.Migration{MigrationName: "0001_init"}))
 
@@ -1024,7 +1024,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("batch registration is atomic: a collision partway through registers none of the batch", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		require.NoError(t, app.registerMigrationForNamespace("auth",
 			&migration.Migration{MigrationName: "0002_existing"}))
 
@@ -1041,7 +1041,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("collision within the same batch (no prior registration) is also rejected", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		err := app.registerMigrationForNamespace("auth",
 			&migration.Migration{MigrationName: "0001_dup"},
@@ -1051,7 +1051,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("collision within the same batch is rejected with a distinct message", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		err := app.registerMigrationForNamespace("auth",
 			&migration.Migration{MigrationName: "0001_dup"},
@@ -1062,7 +1062,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("in-batch collision registers none of the batch", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		err := app.registerMigrationForNamespace("auth",
 			&migration.Migration{MigrationName: "0001_first"},
@@ -1074,7 +1074,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("in-batch collision is detected even when the duplicate appears before the first occurrence in iteration order doesn't matter", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 
 		err := app.registerMigrationForNamespace("auth",
 			&migration.Migration{MigrationName: "0001_a"},
@@ -1086,7 +1086,7 @@ func TestRegisterMigrationForNamespace_RejectsDuplicateName(t *testing.T) {
 	})
 
 	t.Run("RegisterMigration surfaces the same rejection", func(t *testing.T) {
-		app := &App{}
+		app, _ := newMockApp(t, "")
 		require.NoError(t, app.RegisterMigration(&migration.Migration{MigrationName: "0001"}))
 
 		err := app.RegisterMigration(&migration.Migration{MigrationName: "0001"})
