@@ -443,3 +443,5 @@ deadline, call `Save(ctx)` and return the replacement token to the client.
 middleware and requires an already-authorized session.
 
 See [session configuration and examples](../session/README.md).
+
+`web.BearerSessions(provider)` returns `(web.Middleware, error)`. Check the setup error before installing the middleware; nil or invalid providers are rejected. Browser routes require a valid explicit web or application session provider. Stateless API routes need neither cache nor sessions.

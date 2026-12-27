@@ -79,7 +79,7 @@ func TestSQLFreeRequiredDependencies(t *testing.T) {
 		"config": func(o *Options) { o.Config = nil }, "typed config": func(o *Options) { o.Config = (*fakeConfig)(nil) },
 		"typed cache": func(o *Options) { o.Cache = (*sqlFreeNilCache)(nil) },
 		"typed queue": func(o *Options) { o.Queue = (*workerQueue)(nil) },
-		"cache":       func(o *Options) { o.Cache = nil }, "queue": func(o *Options) { o.Queue = nil }, "logger": func(o *Options) { o.Logger = nil },
+		"logger":      func(o *Options) { o.Logger = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := sqlFreeOptions()

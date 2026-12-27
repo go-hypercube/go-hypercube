@@ -70,6 +70,9 @@ func (app *App) RegisterJob(jobs ...job.Job) error {
 // and adds it to app.jobs. A job is live behavior, so re-registering the same
 // (namespace, name) replaces the existing entry in place.
 func (app *App) registerJobForNamespace(namespace string, jobs ...job.Job) error {
+	if len(jobs) > 0 && reflectutil.IsNil(app.queue) {
+		return fmt.Errorf("register jobs in namespace %q: %w", namespace, queue.ErrQueueRequired)
+	}
 	// Validate the full batch before replacing or adding any registrations.
 	registrations := make([]jobRegistration, len(jobs))
 	names := make([]string, len(jobs))
@@ -142,6 +145,9 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	if err := app.executionError(); err != nil {
 		return errors.Join(job.ErrDispatchUnavailable, err)
 	}
+	if reflectutil.IsNil(app.queue) {
+		return errors.Join(job.ErrDispatchUnavailable, queue.ErrQueueRequired)
+	}
 	j, required, ok := app.lookupJobPolicy(namespace, jobName)
 	if !ok {
 		return fmt.Errorf("job %q not found in namespace %q: %w", jobName, namespace, job.ErrDispatchUnavailable)
@@ -150,9 +156,6 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	sensitive = required
 	if err := ctx.Err(); err != nil {
 		return errors.Join(job.ErrDispatchUnavailable, err)
-	}
-	if reflectutil.IsNil(app.queue) {
-		return job.ErrDispatchUnavailable
 	}
 
 	visibilityTimeout := config.VisibilityTimeout
@@ -201,8 +204,11 @@ func (app *App) validateDispatch(namespace, name string, requirements job.Dispat
 	if err := app.executionError(); err != nil {
 		return errors.Join(job.ErrDispatchUnavailable, err)
 	}
+	if reflectutil.IsNil(app.queue) {
+		return errors.Join(job.ErrDispatchUnavailable, queue.ErrQueueRequired)
+	}
 	j, required, ok := app.lookupJobPolicy(namespace, name)
-	if !ok || reflectutil.IsNil(app.queue) {
+	if !ok {
 		return job.ErrDispatchUnavailable
 	}
 	if requirements.PayloadEncryption && !required {

@@ -12,12 +12,12 @@ import (
 // BearerSessions loads provider-issued session credentials on explicitly selected
 // API routes. Auth access tokens must instead use auth.RequireAuth, which attaches
 // data after checking the authentication grant.
-func BearerSessions(provider *session.Provider) Middleware {
+func BearerSessions(provider *session.Provider) (Middleware, error) {
+	if err := provider.Validate(); err != nil {
+		return nil, err
+	}
 	return func(next Handler) Handler {
 		return func(c *Context) error {
-			if provider == nil {
-				return errors.New("session provider required")
-			}
 			headers := c.Request.Header.Values("Authorization")
 			if len(headers) != 1 {
 				return AbortLocalized(401, i18n.Message{ID: "web.session_token_required"})
@@ -44,5 +44,5 @@ func BearerSessions(provider *session.Provider) Middleware {
 			}
 			return nil
 		}
-	}
+	}, nil
 }

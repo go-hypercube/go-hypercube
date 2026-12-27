@@ -3,10 +3,11 @@ package app
 import (
 	"fmt"
 
+	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/database"
-
 	"github.com/go-hypercube/go-hypercube/internal/dbstore"
 	"github.com/go-hypercube/go-hypercube/plugin"
+	"github.com/go-hypercube/go-hypercube/queue"
 )
 
 // dbStore returns a store using the app's database connection and dialect.
@@ -25,14 +26,20 @@ func (app *App) requireDatabase(operation string) error {
 	return nil
 }
 
-// validatePluginDatabaseRequirements checks declarations before registration begins.
+// validatePluginRequirements checks SQL, cache and queue declarations before registration begins.
 // Registrations are frozen; no lock is held while invoking plugin methods.
-func (app *App) validatePluginDatabaseRequirements() error {
+func (app *App) validatePluginRequirements() error {
 	for _, p := range app.plugins {
 		if required, ok := p.(plugin.DatabaseRequirer); ok && required.RequiresDatabase() {
 			if err := app.requireDatabase(fmt.Sprintf("plugin %q", p.Name())); err != nil {
 				return err
 			}
+		}
+		if r, ok := p.(plugin.CacheRequirer); ok && r.RequiresCache() && app.cache == nil {
+			return fmt.Errorf("plugin %q: %w", p.Name(), cache.ErrCacheRequired)
+		}
+		if r, ok := p.(plugin.QueueRequirer); ok && r.RequiresQueue() && app.queue == nil {
+			return fmt.Errorf("plugin %q: %w", p.Name(), queue.ErrQueueRequired)
 		}
 	}
 	return nil

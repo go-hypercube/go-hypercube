@@ -139,14 +139,17 @@ func (s CachedStore) Delete(ctx context.Context, key string) error {
 // Validate checks the cache dependency before provider construction.
 func (s CacheStore) Validate() error {
 	if reflectutil.IsNil(s.Cache) {
-		return fmt.Errorf("%w: cache required", ErrInvalidOptions)
+		return fmt.Errorf("%w: %w", ErrInvalidOptions, cache.ErrCacheRequired)
 	}
 	return nil
 }
 
 // Validate rejects incomplete combined storage and negative TTLs.
 func (s CachedStore) Validate() error {
-	if reflectutil.IsNil(s.Primary) || reflectutil.IsNil(s.Cache) || s.TTL < 0 {
+	if reflectutil.IsNil(s.Cache) {
+		return fmt.Errorf("%w: %w", ErrInvalidOptions, cache.ErrCacheRequired)
+	}
+	if reflectutil.IsNil(s.Primary) || s.TTL < 0 {
 		return fmt.Errorf("%w: primary, cache and nonnegative TTL required", ErrInvalidOptions)
 	}
 	if v, ok := s.Primary.(interface{ Validate() error }); ok {

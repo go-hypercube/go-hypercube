@@ -27,7 +27,8 @@ type App struct {
 	DB *sql.DB
 	// Dialect is empty when the shared SQL connection is absent.
 	Dialect database.Dialect
-	Cache   cache.Cache
+	// Cache is optional and caller-owned; nil stays nil in execution scopes.
+	Cache cache.Cache
 
 	Logger *slog.Logger
 
@@ -53,7 +54,7 @@ type App struct {
 
 // Options supplies the host application's dependencies and scoped plugin operations.
 type Options struct {
-	// Sessions supplies the host application's session provider.
+	// Sessions supplies the host provider, which may be nil; no replacement is created.
 	Sessions *session.Provider
 	// Translator supplies the host application's message translator.
 	Translator *i18n.Translator
@@ -65,7 +66,8 @@ type Options struct {
 	DatabaseDialect database.Dialect
 	Plugin          Plugin
 	// Database is the optional, caller-owned shared SQL connection.
-	Database  *sql.DB
+	Database *sql.DB
+	// Cache is optional and caller-owned; nil stays nil in execution scopes.
 	Cache     cache.Cache
 	Logger    *slog.Logger
 	Container *container.ServiceContainer
@@ -105,7 +107,7 @@ func NewAppForPlugin(op *Options) *App {
 	}
 }
 
-// Sessions returns the host application's shared session provider.
+// Sessions returns the host application's provider, which may be nil; scopes create no replacement.
 func (app *App) Sessions() *session.Provider { return app.sessions }
 
 // Translator returns the host application's shared immutable message translator.

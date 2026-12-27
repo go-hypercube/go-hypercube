@@ -108,11 +108,16 @@ func New(op *Options) (*App, error) {
 		}
 	}
 	sessions := op.Sessions
-	if sessions == nil {
+	if sessions == nil && op.Cache != nil {
 		var err error
 		sessions, err = session.FromConfig(op.Config, op.Cache)
 		if err != nil {
 			return nil, err
+		}
+	}
+	if sessions != nil {
+		if err := sessions.Validate(); err != nil {
+			return nil, fmt.Errorf("application sessions: %w", err)
 		}
 	}
 	eventOptions := op.EventOptions
@@ -149,7 +154,7 @@ func (app *App) Config() config.Config { return app.config }
 // DB returns the caller-owned shared SQL connection, or nil for SQL-free apps.
 func (app *App) DB() *sql.DB { return app.database }
 
-// Cache returns the caller-owned required cache backend.
+// Cache returns the caller-owned cache backend, or nil when omitted.
 func (app *App) Cache() cache.Cache { return app.cache }
 
 // Logger returns the application logger.
@@ -158,7 +163,7 @@ func (app *App) Logger() *slog.Logger { return app.logger }
 // Dialect returns the shared SQL dialect, or the empty value when SQL is absent.
 func (app *App) Dialect() database.Dialect { return app.dialect }
 
-// Sessions returns the shared session provider selected during construction.
+// Sessions returns the selected session provider, or nil without cache or an override.
 func (app *App) Sessions() *session.Provider { return app.sessions }
 
 // Translator returns the shared, immutable application message translator.
@@ -179,27 +184,29 @@ type Options struct {
 	Sessions *session.Provider
 	// Scheduler is optional. Its owner controls Start and Shutdown.
 	Scheduler *scheduler.Scheduler
-	Queue     queue.Queue
-	Config    config.Config
+	// Queue is optional and caller-owned; jobs and workers require it.
+	Queue  queue.Queue
+	Config config.Config
 	// Database is optional and caller-owned; omit DatabaseDialect when nil.
 	Database *sql.DB
 	// DatabaseDialect must match Database; leave empty when Database is nil.
 	DatabaseDialect database.Dialect
-	Cache           cache.Cache
-	Logger          *slog.Logger
+	// Cache is optional and caller-owned; nil stays nil in execution scopes.
+	Cache  cache.Cache
+	Logger *slog.Logger
 }
 
 // validate checks that all required dependencies are supplied and the database
 // dialect is supported.
 func (o Options) validate() error {
-	if reflectutil.IsNil(o.Queue) {
-		return errors.New("queue is required")
+	if o.Queue != nil && reflectutil.IsNil(o.Queue) {
+		return queue.ErrQueueRequired
 	}
 	if reflectutil.IsNil(o.Config) {
 		return errors.New("config is required")
 	}
-	if reflectutil.IsNil(o.Cache) {
-		return errors.New("cache is required")
+	if o.Cache != nil && reflectutil.IsNil(o.Cache) {
+		return cache.ErrCacheRequired
 	}
 	if o.Logger == nil {
 		return errors.New("logger is required")

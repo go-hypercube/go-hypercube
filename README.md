@@ -231,15 +231,12 @@ are documented in [job/payload](job/payload/README.md).
 ## Applications without SQL
 
 Omit both `Database` and `DatabaseDialect` to run an application without a shared
-SQL connection. Config, logger, cache, and queue remain required. For example,
-with the memory cache/queue packages imported as `memorycache` and `memoryqueue`:
+SQL connection. Only config and logger are required. For example:
 
 ```go
 application, err := app.New(&app.Options{
     Config: cfg,
     Logger: slog.Default(),
-    Cache: memorycache.New(),
-    Queue: memoryqueue.New(),
 })
 ```
 
@@ -298,3 +295,41 @@ wraps the error with the plugin name, performs normal startup-failure cleanup,
 and preserves `errors.Is(err, database.ErrDatabaseRequired)` through subsequent
 terminal startup/execution errors. This supports dependencies selected dynamically
 by the plugin; the optional preflight declaration remains useful for known needs.
+
+## Optional cache and queue
+
+Cache and queue can each be omitted independently, with or without shared SQL.
+No fallback providers are created. `Cache()` and scoped `Cache` fields are nil
+when omitted. `Sessions()` is nil unless a cache or explicit session provider is
+supplied. Scoped constructors copy these values without allocating replacements.
+Injected cache, queue, session storage, SQL pools and schedulers remain caller-owned.
+
+| Cache | Queue | Default sessions | Available operations |
+|---|---|---|---|
+| absent | absent | nil | stateless HTTP, synchronous services, direct schedules |
+| supplied | absent | cache-backed | browser sessions, synchronous services, direct schedules |
+| absent | supplied | nil | stateless HTTP, queued jobs, workers, scheduled dispatch |
+| supplied | supplied | cache-backed | all of the above |
+
+`Options.Sessions` overrides default construction, including `SESSION_*` settings.
+A SQL session provider may use its own pool with no shared SQL or cache. Typed-nil
+cache/queue implementations are rejected with `cache.ErrCacheRequired` or
+`queue.ErrQueueRequired`. Invalid injected session providers fail construction.
+
+Plugins may implement `plugin.CacheRequirer` and `plugin.QueueRequirer`, with pure
+`RequiresCache() bool` and `RequiresQueue() bool` methods. Setup checks these and
+SQL declarations before any Register callback. Nonempty job registration requires
+a queue and validates before changing the job registry; empty batches succeed.
+Workers require a queue before starting goroutines. Scheduled dispatch requires a
+queue before installing a schedule; direct callbacks require only a scheduler.
+Absent-queue dispatch and validation match both `queue.ErrQueueRequired` and
+`job.ErrDispatchUnavailable`. Existing lifecycle errors take precedence.
+
+Browser routes validate `web.WithSessionProvider` first, then the application
+provider. Missing providers fail handler preparation with `session.ErrProviderRequired`
+and trigger application cleanup. `web.BearerSessions(provider)` now returns
+`(web.Middleware, error)` and validates at setup. Requests without an attached
+session still receive `web.ErrSessionUnavailable` from `Context.Session()`.
+
+Run `go run ./examples/stateless` for HTTP without database, cache or queue.
+The browser example `go run ./examples/web` supplies only its session cache.

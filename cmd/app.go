@@ -22,7 +22,8 @@ type App struct {
 	DB *sql.DB
 	// Dialect is empty when the shared SQL connection is absent.
 	Dialect database.Dialect
-	Cache   cache.Cache
+	// Cache is optional and caller-owned; nil stays nil in execution scopes.
+	Cache cache.Cache
 
 	Logger *slog.Logger
 
@@ -47,7 +48,8 @@ type Options struct {
 	DatabaseDialect database.Dialect
 	Cmd             Command
 	// Database is the optional, caller-owned shared SQL connection.
-	Database  *sql.DB
+	Database *sql.DB
+	// Cache is optional and caller-owned; nil stays nil in execution scopes.
 	Cache     cache.Cache
 	Logger    *slog.Logger
 	Container *container.ServiceContainer
