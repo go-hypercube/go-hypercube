@@ -9,6 +9,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/job"
+	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/google/uuid"
 )
@@ -66,6 +67,9 @@ func (app *App) scheduleDispatch(crontab, namespace, jobName string, payload []b
 	}
 	if app.scheduler == nil {
 		return ErrSchedulerUnavailable
+	}
+	if app.queue == nil {
+		return fmt.Errorf("schedule job %q in namespace %q: %w", jobName, namespace, errors.Join(job.ErrDispatchUnavailable, queue.ErrQueueRequired))
 	}
 	err := app.schedule(crontab, namespace, func(ctx context.Context) error {
 		return app.dispatch(ctx, namespace, jobName, payload, config)

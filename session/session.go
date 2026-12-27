@@ -15,6 +15,8 @@ import (
 )
 
 var (
+	// ErrProviderRequired means session functionality requires a supplied provider.
+	ErrProviderRequired = errors.New("session provider required")
 	// ErrNotFound means the session does not exist or has expired.
 	ErrNotFound = errors.New("session not found or expired")
 	// ErrInvalidToken means a credential failed validation.
@@ -103,6 +105,21 @@ func New(o Options) (*Provider, error) {
 		}
 	}
 	return &Provider{options: o}, nil
+}
+
+// Validate checks that the provider was constructed with usable dependencies.
+// A nil provider requires explicit configuration; a zero-value provider is invalid.
+func (p *Provider) Validate() error {
+	if p == nil {
+		return ErrProviderRequired
+	}
+	if reflectutil.IsNil(p.options.Store) || reflectutil.IsNil(p.options.Tokens) || p.options.Lifetime <= 0 || p.options.Timeout <= 0 || p.options.Namespace == "" {
+		return ErrInvalidOptions
+	}
+	if v, ok := p.options.Store.(interface{ Validate() error }); ok {
+		return v.Validate()
+	}
+	return nil
 }
 
 // Create returns an unsaved session. Save returns its first usable token.

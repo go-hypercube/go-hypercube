@@ -24,6 +24,9 @@ func (app *App) Worker(ctx context.Context, op WorkerOptions) (err error) {
 	if err := app.executionError(); err != nil {
 		return err
 	}
+	if app.queue == nil {
+		return queue.ErrQueueRequired
+	}
 	if err := op.validate(); err != nil {
 		return err
 	}

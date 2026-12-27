@@ -111,7 +111,7 @@ func (app *App) setup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := app.validatePluginDatabaseRequirements(); err != nil {
+	if err := app.validatePluginRequirements(); err != nil {
 		return err
 	}
 	if err := app.initTranslations(ctx); err != nil {

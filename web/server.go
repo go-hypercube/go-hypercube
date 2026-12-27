@@ -138,6 +138,9 @@ func (s *Server) prepare(ctx context.Context) (http.Handler, error) {
 	s.decoder.IgnoreUnknownKeys(false)
 	if browser {
 		s.configureSessions()
+		if err := s.sessions.Validate(); err != nil {
+			return nil, fmt.Errorf("browser sessions: supply web.WithSessionProvider or application sessions: %w", err)
+		}
 	}
 	if s.config.Templates != nil {
 		placeholder := (&Context{}).viewFuncs()

@@ -121,3 +121,5 @@ Recreate an existing development `hypercube_sessions` table before calling
 schema, not an upgrade of the previous integer datetime columns. Store
 construction never changes or resets tables, and schema recreation discards
 existing development sessions.
+
+`web.BearerSessions(provider)` returns `(web.Middleware, error)`. Check the setup error before installing the middleware; nil or invalid providers are rejected. Browser routes require a valid explicit web or application session provider. Stateless API routes need neither cache nor sessions.

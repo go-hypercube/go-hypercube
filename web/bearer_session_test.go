@@ -17,6 +17,8 @@ func TestBearerSessions(t *testing.T) {
 	data.Put("name", "first")
 	token, err := data.Save(t.Context())
 	require.NoError(t, err)
+	middleware, err := BearerSessions(provider)
+	require.NoError(t, err)
 	s.API("/api", func(r *Router) {
 		r.Get("/data", func(c *Context) error {
 			current, err := c.Session()
@@ -25,7 +27,7 @@ func TestBearerSessions(t *testing.T) {
 			}
 			current.Put("name", "second")
 			return nil
-		}).Middleware(BearerSessions(provider))
+		}).Middleware(middleware)
 	})
 	h := prepare(t, s)
 	for _, credential := range []string{"", "Bearer bad", "Bearer " + token} {

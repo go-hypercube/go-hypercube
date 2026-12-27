@@ -220,10 +220,10 @@ func TestPluginDirectScheduling(t *testing.T) {
 	sc, err := scheduler.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
-	q := &dispatchQueue{Queue: base.queue, err: errors.New("queue must not be used")}
+
 	app, err := New(&Options{
 		Config: base.config, Database: base.database, DatabaseDialect: base.dialect, Cache: base.cache,
-		Logger: base.logger, Queue: q, Scheduler: sc,
+		Logger: base.logger, Scheduler: sc,
 	})
 	require.NoError(t, err)
 	p := &directSchedulingPlugin{fakePlugin: fakePlugin{name: "direct"}, runs: make(chan string, 2)}
@@ -250,7 +250,7 @@ func TestPluginDirectScheduling(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]bool{"register": true, "boot": true}, seen)
-	require.Empty(t, q.contexts, "direct tasks must not use the queue")
+	require.Nil(t, app.queue)
 }
 
 func TestScheduleConfigurationAndNamespaceIsolation(t *testing.T) {

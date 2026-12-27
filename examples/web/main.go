@@ -16,7 +16,6 @@ import (
 	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/web"
 	memorycache "github.com/go-hypercube/hypercube-cache-memory"
-	memoryqueue "github.com/go-hypercube/hypercube-queue-memory"
 )
 
 //go:embed views/*.html
@@ -41,7 +40,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	application, err := app.New(&app.Options{Config: cfg, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.Default()})
+	application, err := app.New(&app.Options{Config: cfg, Cache: memorycache.New(), Logger: slog.Default()})
 	if err != nil {
 		return err
 	}
