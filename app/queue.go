@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -119,13 +120,39 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	action := observation.Begin(ctx, app.eventClient(namespace), "dispatch", func(op event.Operation) any {
 		return job.DispatchEvent{Operation: op, Namespace: namespace, JobName: jobName, QueueName: queueName, MessageID: messageID}
 	})
-	defer action.End(ctx, &err)
+	sensitive := false
+	submitted := false
+	defer func() {
+		if value := recover(); value != nil {
+			if !sensitive {
+				action.Finish(ctx, fmt.Errorf("operation panicked: %v", value))
+				panic(value)
+			}
+			classification := job.ErrDispatchUnavailable
+			if submitted {
+				classification = job.ErrDispatchUncertain
+			}
+			err = protectedDiagnostic("protected_job_dispatch_panic", errors.Join(classification, &JobPanicError{Value: value}))
+		}
+		if sensitive && err != nil {
+			err = protectedDiagnostic("protected_job_dispatch_failure", err)
+		}
+		action.End(ctx, &err)
+	}()
 	if err := app.executionError(); err != nil {
-		return err
+		return errors.Join(job.ErrDispatchUnavailable, err)
 	}
 	j, required, ok := app.lookupJobPolicy(namespace, jobName)
 	if !ok {
-		return fmt.Errorf("job %q not found in namespace %q", jobName, namespace)
+		return fmt.Errorf("job %q not found in namespace %q: %w", jobName, namespace, job.ErrDispatchUnavailable)
+	}
+
+	sensitive = required
+	if err := ctx.Err(); err != nil {
+		return errors.Join(job.ErrDispatchUnavailable, err)
+	}
+	if reflectutil.IsNil(app.queue) {
+		return job.ErrDispatchUnavailable
 	}
 
 	visibilityTimeout := config.VisibilityTimeout
@@ -137,7 +164,7 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	}
 
 	if visibilityTimeout < 0 || config.Delay < 0 {
-		return fmt.Errorf("dispatch job %q: %w", jobName, queue.ErrInvalidArgument)
+		return errors.Join(job.ErrDispatchUnavailable, queue.ErrInvalidArgument)
 	}
 	queueName = job.QueueNameFor(j)
 	msg := &queue.Message{
@@ -152,13 +179,40 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	if required {
 		protected, err := app.payloadProtector.Seal(ctx, payloadMetadata(msg), payload)
 		if err != nil {
-			return err
+			return errors.Join(job.ErrDispatchUnavailable, err)
 		}
 		msg.Payload = protected
 		msg.PayloadEncoding = queue.PayloadEncodingEncrypted
 	}
+	submitted = true
 	if err := app.queue.Push(ctx, msg); err != nil {
-		return fmt.Errorf("dispatch job %q in namespace %q: %w", jobName, namespace, err)
+		return fmt.Errorf("dispatch job %q in namespace %q: %w", jobName, namespace, errors.Join(job.ErrDispatchUncertain, err))
+	}
+	return nil
+}
+
+// ValidateDispatch validates a framework job without rendering, sealing, or queue I/O.
+func (app *App) ValidateDispatch(name string, requirements job.DispatchRequirements) error {
+	return app.validateDispatch(hostAppNamespace, name, requirements)
+}
+
+// validateDispatch checks scoped policy and lifecycle without invoking collaborators.
+func (app *App) validateDispatch(namespace, name string, requirements job.DispatchRequirements) error {
+	if err := app.executionError(); err != nil {
+		return errors.Join(job.ErrDispatchUnavailable, err)
+	}
+	j, required, ok := app.lookupJobPolicy(namespace, name)
+	if !ok || reflectutil.IsNil(app.queue) {
+		return job.ErrDispatchUnavailable
+	}
+	if requirements.PayloadEncryption && !required {
+		return errors.Join(job.ErrDispatchUnavailable, payloadcrypto.ErrEncryptionRequired)
+	}
+	if required && !app.payloadProtector.Enabled() {
+		return errors.Join(job.ErrDispatchUnavailable, payloadcrypto.ErrUnavailable)
+	}
+	if job.VisibilityTimeoutFor(j) < 0 {
+		return errors.Join(job.ErrDispatchUnavailable, queue.ErrInvalidArgument)
 	}
 	return nil
 }

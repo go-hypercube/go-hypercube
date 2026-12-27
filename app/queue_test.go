@@ -122,5 +122,5 @@ func TestFrameworkDispatchDefaults(t *testing.T) {
 func TestPluginDispatchUnavailable(t *testing.T) {
 	app := plugin.NewAppForPlugin(&plugin.Options{})
 	err := app.Dispatch(context.Background(), "send-email", nil, job.DispatchConfig{})
-	require.ErrorIs(t, err, plugin.ErrDispatchUnavailable)
+	require.ErrorIs(t, err, job.ErrDispatchUnavailable)
 }

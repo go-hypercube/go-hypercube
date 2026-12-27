@@ -32,15 +32,12 @@ func (app *App) ScheduleDispatch(crontab, jobName string, payload []byte, config
 	return app.scheduleDispatch(crontab, jobName, payload, config, schedule)
 }
 
-// ErrDispatchUnavailable indicates that no dispatcher was supplied to App.
-var ErrDispatchUnavailable = errors.New("plugin job dispatch is unavailable")
-
 // Dispatch enqueues a registered job in this plugin's namespace.
 // The plugin's own jobs become available after Register returns; dispatch them
 // from Boot or later. The caller's context controls the enqueue operation.
 func (app *App) Dispatch(ctx context.Context, jobName string, payload []byte, config job.DispatchConfig) error {
 	if app.dispatch == nil {
-		return ErrDispatchUnavailable
+		return job.ErrDispatchUnavailable
 	}
 	return app.dispatch(ctx, jobName, payload, config)
 }
@@ -60,4 +57,12 @@ func (app *App) RemoveScheduledJob(id uuid.UUID) error {
 		return ErrSchedulerUnavailable
 	}
 	return app.removeScheduledJob(id)
+}
+
+// ValidateDispatch checks a job in this plugin's namespace without queue I/O.
+func (app *App) ValidateDispatch(name string, requirements job.DispatchRequirements) error {
+	if app.validateDispatch == nil {
+		return job.ErrDispatchUnavailable
+	}
+	return app.validateDispatch(name, requirements)
 }

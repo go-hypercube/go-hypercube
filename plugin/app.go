@@ -39,7 +39,9 @@ type App struct {
 	// storage is the host application's shared disk manager.
 	storage *storage.Manager
 
-	container          *container.ServiceContainer
+	container *container.ServiceContainer
+	// validateDispatch checks scoped enqueue readiness without I/O.
+	validateDispatch   func(string, job.DispatchRequirements) error
 	dispatch           func(context.Context, string, []byte, job.DispatchConfig) error
 	schedule           func(string, func(context.Context) error, scheduler.JobConfig) error
 	scheduleDispatch   func(string, string, []byte, job.DispatchConfig, scheduler.JobConfig) error
@@ -63,6 +65,8 @@ type Options struct {
 	Cache           cache.Cache
 	Logger          *slog.Logger
 	Container       *container.ServiceContainer
+	// ValidateDispatch checks scoped enqueue readiness without I/O.
+	ValidateDispatch func(string, job.DispatchRequirements) error
 	// Dispatch enqueues a job in this plugin's namespace. Supplied by the framework.
 	Dispatch func(context.Context, string, []byte, job.DispatchConfig) error
 	// Schedule schedules a callback for direct execution. Supplied by the framework.
@@ -89,6 +93,7 @@ func NewAppForPlugin(op *Options) *App {
 		translator:         op.Translator,
 		storage:            op.Storage,
 		dispatch:           op.Dispatch,
+		validateDispatch:   op.ValidateDispatch,
 		schedule:           op.Schedule,
 		scheduleDispatch:   op.ScheduleDispatch,
 		scheduledJobs:      op.ScheduledJobs,
