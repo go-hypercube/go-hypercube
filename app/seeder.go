@@ -53,6 +53,11 @@ func (app *App) registerSeederForNamespace(namespace string, seeders ...seeder.S
 	if err := validateRegistrations("seeder", seeders); err != nil {
 		return err
 	}
+	if len(seeders) > 0 {
+		if err := app.requireDatabase(fmt.Sprintf("register seeders for namespace %q", namespace)); err != nil {
+			return err
+		}
+	}
 	for _, s := range seeders {
 		if err := app.dbStore().ValidateSeederKey(namespace, s.Name()); err != nil {
 			return err
@@ -109,8 +114,12 @@ func (app *App) deleteSeederRunRecord(ctx context.Context, namespace, name strin
 //
 // A concurrent run of the same key returns ErrSeederRunning. A failed forced
 // rerun preserves its earlier success, so retry it with force=true.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) RunSeeder(ctx context.Context, namespace, name string, force bool) error {
 	if err := app.executionError(); err != nil {
+		return err
+	}
+	if err := app.requireDatabase("RunSeeder"); err != nil {
 		return err
 	}
 	s, ok := app.Seeders().Get(namespace, name)
@@ -207,8 +216,12 @@ func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder
 //
 // Returns the first error encountered from RunSeeder; seeders before
 // the failure remain in their newly-run state.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) RunSeedersForNamespace(ctx context.Context, namespace string, force bool) error {
 	if err := app.executionError(); err != nil {
+		return err
+	}
+	if err := app.requireDatabase("RunSeedersForNamespace"); err != nil {
 		return err
 	}
 	return app.runSeeders(ctx, namespace, app.Seeders().GetNamespace(namespace), force)
@@ -238,12 +251,16 @@ func (app *App) runSeeders(ctx context.Context, namespace string, seeders []seed
 //
 // Returns the first error encountered; namespaces seeded so far remain
 // in their newly-run state.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) SeedAll(ctx context.Context, force bool) error {
 	if err := app.executionError(); err != nil {
 		return err
 	}
 	if !app.isSetup() {
 		return fmt.Errorf("cannot seed before setting up the framework; did you forget to call Setup()")
+	}
+	if err := app.requireDatabase("SeedAll"); err != nil {
+		return err
 	}
 
 	groups, namespaces := app.groupedSeeders()
@@ -290,8 +307,12 @@ type NamespaceSeederState struct {
 //
 // Before the first run all registered seeders are pending. Reading state
 // requires no schema changes.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) SeederState(ctx context.Context) ([]*NamespaceSeederState, error) {
 	if err := app.executionError(); err != nil {
+		return nil, err
+	}
+	if err := app.requireDatabase("SeederState"); err != nil {
 		return nil, err
 	}
 	groups, orderedNamespaces := app.groupedSeeders()

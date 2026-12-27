@@ -12,18 +12,18 @@ return site.Run(ctx)
 ```
 
 The generated bootstrap constructs the existing `app.App` with its selected
-configuration, database, cache and queue, supplies an `fs.FS` containing `.html`
+configuration, optional database/dialect, cache and queue, supplies an `fs.FS` containing `.html`
 templates, and registers ordinary Go route functions. No global route registry,
 manual middleware installation, or HTTP server goroutine is needed.
 
-Run the complete local example (requires CGO for SQLite):
+Run the complete SQL-free local example (no SQLite or CGO required):
 
 ```sh
 go run ./examples/web
 ```
 
 Visit http://127.0.0.1:8080/contact and /api/users/42. The example uses an ephemeral
-CSRF key, SQLite and memory cache/queue explicitly for local development. A
+CSRF key and memory cache/queue explicitly for local development. A
 production bootstrap supplies its own persistent key and selected drivers.
 
 ## Routes and handlers

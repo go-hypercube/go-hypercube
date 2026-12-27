@@ -60,6 +60,15 @@ func (app *App) RegisterMigration(migrations ...*migration.Migration) error {
 // Returns an error if the embedded filesystem cannot be read or any
 // migration file fails to parse.
 func (app *App) RegisterMigrationFromFs(files embed.FS) error {
+	app.stateMu.Lock()
+	err := app.registrationErrorLocked()
+	app.stateMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := app.requireDatabase("register migrations from filesystem"); err != nil {
+		return err
+	}
 	migrationFiles, err := migration.ExtractFromEmbedFs(files, app.dialect)
 	if err != nil {
 		return err
@@ -87,6 +96,11 @@ func (app *App) RegisterMigrationFromFs(files embed.FS) error {
 func (app *App) registerMigrationForNamespace(namespace string, migrations ...*migration.Migration) error {
 	if err := validateRegistrations("migration", migrations); err != nil {
 		return err
+	}
+	if len(migrations) > 0 {
+		if err := app.requireDatabase(fmt.Sprintf("register migrations for namespace %q", namespace)); err != nil {
+			return err
+		}
 	}
 	seenInBatch := make(map[string]struct{}, len(migrations))
 	for _, m := range migrations {
@@ -142,10 +156,14 @@ func (app *App) deleteAppliedMigrationRecord(ctx context.Context, namespace, nam
 // applying any migration along the way fails — in which case migrations
 // before the failure remain applied and the caller should inspect the
 // error to decide whether to retry or roll back manually.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) RunMigrationsUpTo(ctx context.Context, namespace, target string) (err error) {
 	ctx, batch := app.beginMigrationBatch(ctx, "RunMigrationsUpTo", namespace, "up", target)
 	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
 	if err := app.executionError(); err != nil {
+		return err
+	}
+	if err := app.requireDatabase("RunMigrationsUpTo"); err != nil {
 		return err
 	}
 	ordered := app.migrationRegistry().GetNamespace(namespace)
@@ -187,10 +205,14 @@ func (app *App) RunMigrationsUpTo(ctx context.Context, namespace, target string)
 // unregistered, or if reverting any migration fails —
 // in which case migrations before the failure remain reverted and the
 // caller should inspect the error before retrying.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) RunMigrationsDownTo(ctx context.Context, namespace, target string) (err error) {
 	ctx, batch := app.beginMigrationBatch(ctx, "RunMigrationsDownTo", namespace, "down", target)
 	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
 	if err := app.executionError(); err != nil {
+		return err
+	}
+	if err := app.requireDatabase("RunMigrationsDownTo"); err != nil {
 		return err
 	}
 	registry := app.migrationRegistry()
@@ -243,6 +265,7 @@ func indexOfMigration(ordered []*migration.Migration, migrationName string) int 
 //
 // Returns the first error encountered from RunMigrationsUpTo, leaving
 // namespaces migrated so far in their newly-applied state.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) MigrateAllUp(ctx context.Context) (err error) {
 	ctx, batch := app.beginMigrationBatch(ctx, "MigrateAllUp", "", "up", "")
 	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
@@ -251,6 +274,9 @@ func (app *App) MigrateAllUp(ctx context.Context) (err error) {
 	}
 	if !app.isSetup() {
 		return fmt.Errorf("cannot migrate before setting up the framework; did you forget to call Setup()")
+	}
+	if err := app.requireDatabase("MigrateAllUp"); err != nil {
+		return err
 	}
 
 	migrated := make(map[string]struct{}, len(app.plugins))
@@ -306,6 +332,7 @@ func (app *App) migrateNamespaceUpToLatest(ctx context.Context, namespace string
 //
 // A missing registration anywhere in history aborts teardown before the first
 // rollback. An execution error leaves earlier successful rollbacks committed.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) MigrateAllDown(ctx context.Context) (err error) {
 	ctx, batch := app.beginMigrationBatch(ctx, "MigrateAllDown", "", "down", "")
 	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
@@ -314,6 +341,9 @@ func (app *App) MigrateAllDown(ctx context.Context) (err error) {
 	}
 	if !app.isSetup() {
 		return fmt.Errorf("cannot migrate before setting up the framework; did you forget to call Setup()")
+	}
+	if err := app.requireDatabase("MigrateAllDown"); err != nil {
+		return err
 	}
 
 	if err := app.ensureMigrationsTable(ctx); err != nil {
@@ -343,6 +373,7 @@ func (app *App) MigrateAllDown(ctx context.Context) (err error) {
 // steps do nothing. Databases with implicit DDL commits cannot provide atomic DDL.
 // Call App.AppliedMigrations to inspect the currently applied migrations before
 // choosing how many steps to roll back; the most recently applied appear first.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) RollbackSteps(ctx context.Context, namespace string, steps int) (err error) {
 	ctx, batch := app.beginMigrationBatch(ctx, "RollbackSteps", namespace, "down", "")
 	defer batch.End(context.WithValue(ctx, migrationBatchKey{}, nil), &err)
@@ -351,6 +382,9 @@ func (app *App) RollbackSteps(ctx context.Context, namespace string, steps int) 
 	}
 	if steps <= 0 {
 		return nil
+	}
+	if err := app.requireDatabase("RollbackSteps"); err != nil {
+		return err
 	}
 
 	registry := app.migrationRegistry()
@@ -419,12 +453,16 @@ type NamespaceMigrationState struct {
 //
 // This is read-only. Before the history table exists, all registered migrations
 // are pending. Other query failures are returned.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) MigrationState(ctx context.Context) ([]*NamespaceMigrationState, error) {
 	if err := app.executionError(); err != nil {
 		return nil, err
 	}
 	if !app.isSetup() {
 		return nil, fmt.Errorf("cannot pull the migration state before setting up the framework; did you forget to call Setup()")
+	}
+	if err := app.requireDatabase("MigrationState"); err != nil {
+		return nil, err
 	}
 
 	orderedNamespaces := app.orderedMigrationNamespaces()
@@ -442,8 +480,12 @@ func (app *App) MigrationState(ctx context.Context) ([]*NamespaceMigrationState,
 
 // AppliedMigrations lists all applied migrations, newest first. It returns an
 // empty list when the database has no history table.
+// Missing shared SQL returns an error matching ErrDatabaseRequired.
 func (app *App) AppliedMigrations(ctx context.Context) ([]*MigrationStatus, error) {
 	if err := app.executionError(); err != nil {
+		return nil, err
+	}
+	if err := app.requireDatabase("AppliedMigrations"); err != nil {
 		return nil, err
 	}
 	appliedMigrations, err := app.dbStore().ListAppliedMigrations(ctx, nil)

@@ -3,6 +3,7 @@ package app
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -142,10 +143,19 @@ func New(op *Options) (*App, error) {
 	return application, nil
 }
 
-func (app *App) Config() config.Config     { return app.config }
-func (app *App) DB() *sql.DB               { return app.database }
-func (app *App) Cache() cache.Cache        { return app.cache }
-func (app *App) Logger() *slog.Logger      { return app.logger }
+// Config returns the application configuration.
+func (app *App) Config() config.Config { return app.config }
+
+// DB returns the caller-owned shared SQL connection, or nil for SQL-free apps.
+func (app *App) DB() *sql.DB { return app.database }
+
+// Cache returns the caller-owned required cache backend.
+func (app *App) Cache() cache.Cache { return app.cache }
+
+// Logger returns the application logger.
+func (app *App) Logger() *slog.Logger { return app.logger }
+
+// Dialect returns the shared SQL dialect, or the empty value when SQL is absent.
 func (app *App) Dialect() database.Dialect { return app.dialect }
 
 // Sessions returns the shared session provider selected during construction.
@@ -171,8 +181,9 @@ type Options struct {
 	Scheduler *scheduler.Scheduler
 	Queue     queue.Queue
 	Config    config.Config
-	Database  *sql.DB
-	// DatabaseDialect must match the injected database connection.
+	// Database is optional and caller-owned; omit DatabaseDialect when nil.
+	Database *sql.DB
+	// DatabaseDialect must match Database; leave empty when Database is nil.
 	DatabaseDialect database.Dialect
 	Cache           cache.Cache
 	Logger          *slog.Logger
@@ -187,14 +198,17 @@ func (o Options) validate() error {
 	if reflectutil.IsNil(o.Config) {
 		return errors.New("config is required")
 	}
-	if o.Database == nil {
-		return errors.New("database is required")
-	}
 	if reflectutil.IsNil(o.Cache) {
 		return errors.New("cache is required")
 	}
 	if o.Logger == nil {
 		return errors.New("logger is required")
+	}
+	if o.Database == nil {
+		if o.DatabaseDialect != "" {
+			return fmt.Errorf("database dialect %q configured without a connection: %w", o.DatabaseDialect, ErrDatabaseRequired)
+		}
+		return nil
 	}
 	return o.DatabaseDialect.Validate()
 }
