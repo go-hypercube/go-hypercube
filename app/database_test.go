@@ -53,7 +53,7 @@ func TestNewDatabaseOptions(t *testing.T) {
 				a, err := New(o)
 				switch {
 				case !hasDB && d != "":
-					require.ErrorIs(t, err, ErrDatabaseRequired)
+					require.ErrorIs(t, err, database.ErrDatabaseRequired)
 					require.Nil(t, a)
 				case hasDB && (d == "" || d == "bogus"):
 					require.ErrorIs(t, err, database.ErrUnsupportedDialect)

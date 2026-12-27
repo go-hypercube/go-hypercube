@@ -206,7 +206,7 @@ func (o Options) validate() error {
 	}
 	if o.Database == nil {
 		if o.DatabaseDialect != "" {
-			return fmt.Errorf("database dialect %q configured without a connection: %w", o.DatabaseDialect, ErrDatabaseRequired)
+			return fmt.Errorf("database dialect %q configured without a connection: %w", o.DatabaseDialect, database.ErrDatabaseRequired)
 		}
 		return nil
 	}

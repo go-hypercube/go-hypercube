@@ -114,7 +114,7 @@ func (app *App) deleteSeederRunRecord(ctx context.Context, namespace, name strin
 //
 // A concurrent run of the same key returns ErrSeederRunning. A failed forced
 // rerun preserves its earlier success, so retry it with force=true.
-// Missing shared SQL returns an error matching ErrDatabaseRequired.
+// Missing shared SQL returns an error matching database.ErrDatabaseRequired.
 func (app *App) RunSeeder(ctx context.Context, namespace, name string, force bool) error {
 	if err := app.executionError(); err != nil {
 		return err
@@ -216,7 +216,7 @@ func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder
 //
 // Returns the first error encountered from RunSeeder; seeders before
 // the failure remain in their newly-run state.
-// Missing shared SQL returns an error matching ErrDatabaseRequired.
+// Missing shared SQL returns an error matching database.ErrDatabaseRequired.
 func (app *App) RunSeedersForNamespace(ctx context.Context, namespace string, force bool) error {
 	if err := app.executionError(); err != nil {
 		return err
@@ -251,7 +251,7 @@ func (app *App) runSeeders(ctx context.Context, namespace string, seeders []seed
 //
 // Returns the first error encountered; namespaces seeded so far remain
 // in their newly-run state.
-// Missing shared SQL returns an error matching ErrDatabaseRequired.
+// Missing shared SQL returns an error matching database.ErrDatabaseRequired.
 func (app *App) SeedAll(ctx context.Context, force bool) error {
 	if err := app.executionError(); err != nil {
 		return err
@@ -307,7 +307,7 @@ type NamespaceSeederState struct {
 //
 // Before the first run all registered seeders are pending. Reading state
 // requires no schema changes.
-// Missing shared SQL returns an error matching ErrDatabaseRequired.
+// Missing shared SQL returns an error matching database.ErrDatabaseRequired.
 func (app *App) SeederState(ctx context.Context) ([]*NamespaceSeederState, error) {
 	if err := app.executionError(); err != nil {
 		return nil, err

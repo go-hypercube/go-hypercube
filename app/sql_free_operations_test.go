@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/go-hypercube/go-hypercube/database"
+
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/stretchr/testify/require"
@@ -48,7 +50,7 @@ func TestSQLFreeSQLOperations(t *testing.T) {
 	a := newSQLFreeApp(t)
 	require.NoError(t, a.Setup(t.Context()))
 	for name, run := range sqlOperations(a) {
-		t.Run(name, func(t *testing.T) { require.ErrorIs(t, run(t.Context()), ErrDatabaseRequired) })
+		t.Run(name, func(t *testing.T) { require.ErrorIs(t, run(t.Context()), database.ErrDatabaseRequired) })
 	}
 }
 
@@ -78,7 +80,7 @@ func TestSQLFreeRejectedMigrationObservation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = event.Subscribe[migration.Event](a.Events(), event.ListenerOptions{Name: "items"}, func(_ context.Context, e migration.Event) error { items = append(items, e); return nil })
 	require.NoError(t, err)
-	require.ErrorIs(t, a.MigrateAllUp(t.Context()), ErrDatabaseRequired)
+	require.ErrorIs(t, a.MigrateAllUp(t.Context()), database.ErrDatabaseRequired)
 	require.NoError(t, a.Events().Flush(t.Context()))
 	require.Len(t, batches, 2)
 	require.Equal(t, event.Started, batches[0].Status)

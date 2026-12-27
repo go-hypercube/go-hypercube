@@ -1,8 +1,9 @@
 package app
 
 import (
-	"errors"
 	"fmt"
+
+	"github.com/go-hypercube/go-hypercube/database"
 
 	"github.com/go-hypercube/go-hypercube/internal/dbstore"
 	"github.com/go-hypercube/go-hypercube/plugin"
@@ -13,13 +14,10 @@ func (app *App) dbStore() dbstore.Store {
 	return dbstore.Store{DB: app.database, Dialect: app.dialect}
 }
 
-// ErrDatabaseRequired indicates a feature needs the application's shared SQL connection.
-var ErrDatabaseRequired = errors.New("SQL database is required")
-
 // requireDatabase checks SQL availability and configuration without I/O.
 func (app *App) requireDatabase(operation string) error {
 	if app.database == nil {
-		return fmt.Errorf("%s: %w", operation, ErrDatabaseRequired)
+		return fmt.Errorf("%s: %w", operation, database.ErrDatabaseRequired)
 	}
 	if err := app.dialect.Validate(); err != nil {
 		return fmt.Errorf("%s: %w", operation, err)
