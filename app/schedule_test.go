@@ -222,7 +222,7 @@ func TestPluginDirectScheduling(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sc.Shutdown()) })
 
 	app, err := New(&Options{
-		Config: base.config, Database: base.database, DatabaseDialect: base.dialect, Cache: base.cache,
+		Database: base.database, DatabaseDialect: base.dialect, Cache: base.cache,
 		Logger: base.logger, Scheduler: sc,
 	})
 	require.NoError(t, err)

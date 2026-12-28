@@ -1,23 +1,15 @@
 # Job payload protection
 
-Configure persistent application secrets before starting producers and workers:
+Construct `payload.New(payload.Options{ActiveKeyID: "primary", Keys: keys})`
+and inject the result through `app.Options.JobPayloadEncryption` before starting
+producers and workers. `Keys` maps persistent IDs to raw 32-byte keys;
+`RequireAll` defaults to false. Empty options disable encryption.
 
-- `JOB_PAYLOAD_REQUIRE_ALL`: boolean, default false.
-- `JOB_PAYLOAD_ACTIVE_KEY_ID`: the encryption key ID.
-- `JOB_PAYLOAD_KEYS`: a JSON object mapping IDs to base64-encoded 32-byte keys.
-
-IDs use `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. Configured keys require an active
-ID in the keyring. Duplicate JSON IDs, empty/incomplete settings, invalid base64,
-IDs, and lengths are errors. Missing settings disable encryption. The library
-never generates keys or consults APP_KEY or another subsystem's secrets.
-Keys must persist in application configuration or an externally managed secret
-source across restarts. Injected key provisioning remains the application's responsibility.
-
-`app.New` selects `payload.FromConfig` unless `app.Options.JobPayloadEncryption`
-is supplied. An injected protector overrides all these settings;
-`payload.New(payload.Options{})` explicitly disables encryption. Protectors copy
-the input map and key slices, have no reload or shutdown operation, and are safe
-to share. Every call constructs independent AES-GCM state.
+IDs use `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. A nonempty keyring requires an active
+ID present in the map. Invalid IDs, lengths, and incomplete keyrings fail construction.
+`app.New` disables encryption unless a protector is explicitly supplied.
+Protectors copy maps and key slices, are safe to share, and own no resources.
+Application code owns secret loading and persistence across restarts.
 
 A job implements `RequiresPayloadEncryption() bool` to declare its policy. The
 application snapshots it at registration. The effective policy is that declaration

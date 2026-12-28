@@ -15,7 +15,7 @@ import (
 
 // TestStatelessHTTPWithoutProviders verifies API routes allocate no sessions or cookies.
 func TestStatelessHTTPWithoutProviders(t *testing.T) {
-	a, err := app.New(&app.Options{Config: testConfig{}, Logger: slog.Default()})
+	a, err := app.New(&app.Options{Logger: slog.Default()})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -39,7 +39,7 @@ func TestBrowserProviderSelection(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			provider, err := session.New(session.Options{Store: session.CacheStore{Cache: memorycache.New()}})
 			require.NoError(t, err)
-			o := &app.Options{Config: testConfig{}, Logger: slog.Default()}
+			o := &app.Options{Logger: slog.Default()}
 			if mode == "application" || mode == "override" {
 				o.Sessions = provider
 			}

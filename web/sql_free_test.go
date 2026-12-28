@@ -16,7 +16,7 @@ import (
 
 // TestSQLFreeHTTP exercises stateless and browser routes with no SQL allocation.
 func TestSQLFreeHTTP(t *testing.T) {
-	a, err := app.New(&app.Options{Config: testConfig{}, Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	a, err := app.New(&app.Options{Cache: memorycache.New(), Queue: memoryqueue.New(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

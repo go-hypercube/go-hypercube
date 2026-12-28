@@ -13,7 +13,7 @@ import (
 
 // TestCoreServiceOverrides verifies constructor injection reaches the app and plugin scope.
 func TestCoreServiceOverrides(t *testing.T) {
-	provider, err := session.FromConfig(newFakeConfig(nil), memorycache.New())
+	provider, err := session.New(session.Options{Store: session.CacheStore{Cache: memorycache.New()}})
 	require.NoError(t, err)
 	translator, err := i18n.New(i18n.Options{})
 	require.NoError(t, err)

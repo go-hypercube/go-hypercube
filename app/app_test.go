@@ -47,7 +47,6 @@ func newMockApp(t *testing.T, driverName string, configure ...func(*Options)) (*
 		dialect = database.SQLite
 	}
 	options := &Options{
-		Config:          newFakeConfig(map[string]string{"DB_DRIVER": driverName}),
 		Logger:          slog.Default(),
 		Database:        db,
 		DatabaseDialect: dialect,
@@ -62,21 +61,6 @@ func newMockApp(t *testing.T, driverName string, configure ...func(*Options)) (*
 	return app, mock
 }
 
-// fakeConfig is a minimal config.Config implementation for tests that
-// only need to control DB_DRIVER (or another single key).
-type fakeConfig struct {
-	values map[string]string
-}
-
-// newFakeConfig returns a test configuration backed by kv.
-func newFakeConfig(kv map[string]string) *fakeConfig {
-	return &fakeConfig{values: kv}
-}
-
-func (c *fakeConfig) ReadString(key string) string          { return c.values[key] }
-func (c *fakeConfig) ReadInt(key string) (int64, error)     { return 0, nil }
-func (c *fakeConfig) ReadFloat(key string) (float64, error) { return 0, nil }
-
 // fakeCommand is a minimal cmd.Command for testing registration.
 type fakeCommand struct {
 	name string
@@ -84,8 +68,6 @@ type fakeCommand struct {
 
 func (c *fakeCommand) Name() string                                     { return c.name }
 func (c *fakeCommand) Run(ctx context.Context, _ *cmd.App) (any, error) { return nil, nil }
-
-func (c *fakeConfig) Lookup(key string) (string, bool) { v, ok := c.values[key]; return v, ok }
 
 func TestNewRejectsNilOptions(t *testing.T) {
 	app, err := New(nil)

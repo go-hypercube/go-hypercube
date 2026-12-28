@@ -28,13 +28,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type testConfig map[string]string
-
-func (c testConfig) Lookup(k string) (string, bool)    { v, ok := c[k]; return v, ok }
-func (c testConfig) ReadString(k string) string        { return c[k] }
-func (c testConfig) ReadInt(string) (int64, error)     { return 0, nil }
-func (c testConfig) ReadFloat(string) (float64, error) { return 0, nil }
-
 // testApp constructs an application with optional dependency overrides.
 func testApp(t *testing.T, store cache.Cache, configure ...func(*app.Options)) *app.App {
 	t.Helper()
@@ -44,7 +37,7 @@ func testApp(t *testing.T, store cache.Cache, configure ...func(*app.Options)) *
 	if store == nil {
 		store = memorycache.New()
 	}
-	options := &app.Options{Config: testConfig{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Database: db, DatabaseDialect: database.SQLite, Cache: store, Queue: memoryqueue.New()}
+	options := &app.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Database: db, DatabaseDialect: database.SQLite, Cache: store, Queue: memoryqueue.New()}
 	for _, apply := range configure {
 		apply(options)
 	}

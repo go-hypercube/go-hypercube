@@ -5,14 +5,14 @@ and plugins; core applications do not need to import it. Project generation and
 choosing database/cache drivers belong to the future CLI.
 
 ```go
-site := web.New(application, web.WithTemplates(templateFS))
+site := web.New(application, web.WithTemplates(templateFS), web.WithCSRFKey(persistentCSRFKey))
 site.Web(routes.Web)
 site.API("/api", routes.API)
 return site.Run(ctx)
 ```
 
 The generated bootstrap constructs the existing `app.App` with its selected
-configuration, optional database/dialect, cache and queue, supplies an `fs.FS` containing `.html`
+typed options, optional database/dialect, cache and queue, supplies an `fs.FS` containing `.html`
 templates, and registers ordinary Go route functions. No global route registry,
 manual middleware installation, or HTTP server goroutine is needed.
 
@@ -115,7 +115,7 @@ Flash values survive the redirect and are removed at the next browser request.
 Cache errors fail the response instead of silently discarding session changes.
 Concurrent writes to the same session use last-write-wins semantics; the portable
 cache contract does not provide per-session locking. Use a shared cache across
-replicas and a separate SESSION_PREFIX for each application.
+replicas and a separate session.Options.Namespace for each application.
 
 Views use `html/template` with its escaping, `define`/`template` layouts and
 partials. Files are parsed once at startup. `c.View(name, data)` renders before
@@ -136,25 +136,25 @@ model binding, a template compiler, and a project generator are not included.
 
 ## Configuration and ownership
 
-Existing `application.Config()` provides defaults; explicit options override
+`DefaultOptions()` provides defaults; explicit typed options override
 those values. Malformed configuration is an error. `WithOptions` replaces the
 whole configuration, so start with `DefaultOptions()`. `WithAddress`,
 `WithTemplates`, `WithCSRFKey` and `WithDevelopment` override individual settings.
 
 | Setting | Default |
 | --- | --- |
-| HTTP_ADDR | `:8080` |
-| HTTP_READ_HEADER_TIMEOUT | `5s` |
-| HTTP_READ_TIMEOUT / HTTP_WRITE_TIMEOUT | `30s` |
-| HTTP_IDLE_TIMEOUT | `60s` |
-| HTTP_SHUTDOWN_TIMEOUT | `30s` |
-| HTTP_MAX_BODY_BYTES | `1048576` |
-| HTTP_DEVELOPMENT | `false` |
-| APP_KEY | Required for Web routes: base64-encoded 32 random bytes |
-| SESSION_LIFETIME | `2h` |
-| SESSION_STORE_TIMEOUT | `5s` |
-| SESSION_PREFIX | `hypercube:session:` |
-| SESSION_COOKIE | `hypercube_session` |
+| Address | `:8080` |
+| ReadHeaderTimeout | `5s` |
+| ReadTimeout / WriteTimeout | `30s` |
+| IdleTimeout | `60s` |
+| ShutdownTimeout | `30s` |
+| MaxBodyBytes | `1048576` |
+| Development | `false` |
+| CSRFKey | Required for Web routes: 32 raw random bytes supplied through WithCSRFKey or Options.CSRFKey |
+| session.Options.Lifetime | `2h` |
+| session.Options.Timeout | `5s` |
+| session.Options.Namespace | `hypercube:session:` |
+| SessionCookie | `hypercube_session` |
 
 Cookies are HttpOnly, SameSite=Lax, host-only, path `/`, and Secure unless explicit
 local HTTP development is enabled. TLS termination and trusted proxy/origin
@@ -426,9 +426,9 @@ included in this middleware package.
 
 The default browser provider is `application.Sessions()`. Configure it through
 `app.Options.Sessions`, or override browser storage with
-`web.WithSessionProvider(provider)`. `SESSION_LIFETIME`, `SESSION_STORE_TIMEOUT`
-and `SESSION_PREFIX` configure the application's default cache provider;
-`SESSION_COOKIE` remains a web setting. Session options formerly in `web.Options`
+`web.WithSessionProvider(provider)`. `session.Options.Lifetime`, `session.Options.Timeout`
+and `session.Options.Namespace` configure the application's default cache provider;
+`SessionCookie` remains a web setting. Session options formerly in `web.Options`
 now belong to `session.Options`.
 
 API routes remain stateless until middleware is installed. For provider-issued

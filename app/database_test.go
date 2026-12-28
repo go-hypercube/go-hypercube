@@ -17,7 +17,7 @@ import (
 
 // sqlFreeOptions supplies required dependencies without allocating SQL resources.
 func sqlFreeOptions() *Options {
-	return &Options{Config: newFakeConfig(nil), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Cache: memorycache.New(), Queue: memoryqueue.New()}
+	return &Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Cache: memorycache.New(), Queue: memoryqueue.New()}
 }
 
 // newSQLFreeApp constructs an isolated application with bounded cleanup.
@@ -76,7 +76,6 @@ type sqlFreeNilCache struct {
 // TestSQLFreeRequiredDependencies keeps unrelated dependency validation strict.
 func TestSQLFreeRequiredDependencies(t *testing.T) {
 	for name, change := range map[string]func(*Options){
-		"config": func(o *Options) { o.Config = nil }, "typed config": func(o *Options) { o.Config = (*fakeConfig)(nil) },
 		"typed cache": func(o *Options) { o.Cache = (*sqlFreeNilCache)(nil) },
 		"typed queue": func(o *Options) { o.Queue = (*workerQueue)(nil) },
 		"logger":      func(o *Options) { o.Logger = nil },

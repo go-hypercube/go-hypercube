@@ -19,7 +19,7 @@ func TestStorageManagerSharedByScopes(t *testing.T) {
 	manager, err := storage.NewManager(nil)
 	require.NoError(t, err)
 	a, err := New(&Options{
-		Config: base.config, Database: base.database, DatabaseDialect: base.dialect,
+		Database: base.database, DatabaseDialect: base.dialect,
 		Cache: base.cache, Queue: base.queue, Logger: base.logger, Storage: manager,
 	})
 	require.NoError(t, err)

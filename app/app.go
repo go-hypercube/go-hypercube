@@ -10,7 +10,6 @@ import (
 
 	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/cmd"
-	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/health"
@@ -35,7 +34,6 @@ type App struct {
 	health *health.Runner
 	// draining permanently closes the readiness gate under stateMu.
 	draining bool
-	config   config.Config
 
 	database *sql.DB
 	dialect  database.Dialect
@@ -103,7 +101,7 @@ func New(op *Options) (*App, error) {
 	protector := op.JobPayloadEncryption
 	if protector == nil {
 		var err error
-		protector, err = payload.FromConfig(op.Config)
+		protector, err = payload.New(payload.Options{})
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +117,7 @@ func New(op *Options) (*App, error) {
 	sessions := op.Sessions
 	if sessions == nil && op.Cache != nil {
 		var err error
-		sessions, err = session.FromConfig(op.Config, op.Cache)
+		sessions, err = session.New(session.Options{Store: session.CacheStore{Cache: op.Cache}})
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +141,6 @@ func New(op *Options) (*App, error) {
 		health:           runner,
 		events:           events,
 		payloadProtector: protector,
-		config:           op.Config,
 		database:         op.Database,
 		dialect:          op.DatabaseDialect,
 		cache:            op.Cache,
@@ -157,9 +154,6 @@ func New(op *Options) (*App, error) {
 	application.translator.Store(translator)
 	return application, nil
 }
-
-// Config returns the application configuration.
-func (app *App) Config() config.Config { return app.config }
 
 // DB returns the caller-owned shared SQL connection, or nil for SQL-free apps.
 func (app *App) DB() *sql.DB { return app.database }
@@ -183,7 +177,7 @@ func (app *App) Translator() *i18n.Translator { return app.translator.Load() }
 type Options struct {
 	// Health selects explicit readiness checks; zero enables lifecycle-only health.
 	Health health.Options
-	// JobPayloadEncryption overrides all JOB_PAYLOAD configuration when supplied.
+	// JobPayloadEncryption supplies payload protection; nil disables encryption.
 	JobPayloadEncryption *payload.Protector
 	// Storage optionally supplies immutable typed disk registrations. The caller
 	// owns each driver; nil selects an empty manager without a default disk.
@@ -197,8 +191,7 @@ type Options struct {
 	// Scheduler is optional. Its owner controls Start and Shutdown.
 	Scheduler *scheduler.Scheduler
 	// Queue is optional and caller-owned; jobs and workers require it.
-	Queue  queue.Queue
-	Config config.Config
+	Queue queue.Queue
 	// Database is optional and caller-owned; omit DatabaseDialect when nil.
 	Database *sql.DB
 	// DatabaseDialect must match Database; leave empty when Database is nil.
@@ -213,9 +206,6 @@ type Options struct {
 func (o Options) validate() error {
 	if o.Queue != nil && reflectutil.IsNil(o.Queue) {
 		return queue.ErrQueueRequired
-	}
-	if reflectutil.IsNil(o.Config) {
-		return errors.New("config is required")
 	}
 	if o.Cache != nil && reflectutil.IsNil(o.Cache) {
 		return cache.ErrCacheRequired

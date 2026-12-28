@@ -227,15 +227,13 @@ Use dedicated test databases without auth/session tables or framework history ta
 Job payload encryption, persistent key configuration, policy, protocol, and rotation
 are documented in [job/payload](job/payload/README.md).
 
-
 ## Applications without SQL
 
 Omit both `Database` and `DatabaseDialect` to run an application without a shared
-SQL connection. Only config and logger are required. For example:
+SQL connection. Only a logger is required. For example:
 
 ```go
 application, err := app.New(&app.Options{
-    Config: cfg,
     Logger: slog.Default(),
 })
 ```
@@ -286,7 +284,7 @@ without a shared application database; it retains its own SQL requirement and
 resource ownership. The default session provider uses the supplied cache.
 
 `database.ErrDatabaseRequired` is shared by the application, SQL sessions, and
-SQL auth/cache/queue/rate-limiter constructors. Session configuration errors also
+SQL auth/cache/queue/rate-limiter constructors. Session option validation errors also
 match `session.ErrInvalidOptions`.
 
 Plugins can also check their scoped `DB` inside `Register` (during setup) or
@@ -311,7 +309,7 @@ Injected cache, queue, session storage, SQL pools and schedulers remain caller-o
 | absent | supplied | nil | stateless HTTP, queued jobs, workers, scheduled dispatch |
 | supplied | supplied | cache-backed | all of the above |
 
-`Options.Sessions` overrides default construction, including `SESSION_*` settings.
+`Options.Sessions` overrides the default cache-backed provider. Default sessions use a 2h lifetime, a 5s store timeout, and the `hypercube:session:` namespace. Named environment settings never affect construction.
 A SQL session provider may use its own pool with no shared SQL or cache. Typed-nil
 cache/queue implementations are rejected with `cache.ErrCacheRequired` or
 `queue.ErrQueueRequired`. Invalid injected session providers fail construction.
@@ -351,3 +349,7 @@ Opt-in liveness, readiness, and authorized diagnostic routes are available throu
 `site.Health("/health", authorize)`. Checks use explicit dependency selection and
 bounded contexts. See [the health guide](health/README.md) for configuration and
 shutdown integration.
+
+The standalone `config` loader supplies values only when application code calls it.
+Applications map values into typed service options; app.New requires no configuration store.
+Payload encryption is disabled unless JobPayloadEncryption is explicitly supplied.

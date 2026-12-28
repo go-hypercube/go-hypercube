@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -21,34 +20,6 @@ import (
 	memorycache "github.com/go-hypercube/hypercube-cache-memory"
 	"github.com/stretchr/testify/require"
 )
-
-func TestConfiguration(t *testing.T) {
-	o, err := OptionsFromConfig(testConfig{"HTTP_ADDR": "127.0.0.1:9090", "HTTP_READ_TIMEOUT": "12s", "HTTP_DEVELOPMENT": "true", "HTTP_MAX_BODY_BYTES": "4096", "APP_KEY": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))})
-	require.NoError(t, err)
-	require.Equal(t, "127.0.0.1:9090", o.Address)
-	require.Equal(t, 12*time.Second, o.ReadTimeout)
-	require.True(t, o.Development)
-	require.Equal(t, int64(4096), o.MaxBodyBytes)
-	require.NoError(t, o.validate(true))
-	for key, value := range map[string]string{"HTTP_READ_TIMEOUT": "forever", "HTTP_DEVELOPMENT": "yes", "HTTP_MAX_BODY_BYTES": "bad", "APP_KEY": "invalid!"} {
-		t.Run(key, func(t *testing.T) {
-			_, err := OptionsFromConfig(testConfig{key: value})
-			require.ErrorContains(t, err, key)
-		})
-	}
-	s := New(testApp(t, nil))
-	s.Web(func(r *Router) { r.Get("/", ok) })
-	_, err = s.Handler(t.Context())
-	require.ErrorContains(t, err, "APP_KEY")
-	s = testSite(t)
-	s.options = append(s.options, func(o *Options) { o.MaxBodyBytes = 0 })
-	_, err = s.Handler(t.Context())
-	require.Error(t, err)
-	s = New(testApp(t, nil), WithAddress("127.0.0.1:9091"))
-	s.API("/api", func(r *Router) { r.Get("/", ok) })
-	prepare(t, s)
-	require.Equal(t, "127.0.0.1:9091", s.config.Address)
-}
 
 func TestTemplatesErrorsAndConcurrentExecution(t *testing.T) {
 	s := testSite(t)

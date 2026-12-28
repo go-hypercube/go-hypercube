@@ -65,11 +65,7 @@ func TestParallelIsolation(t *testing.T) {
 	for _, value := range []string{"first", "second"} {
 		t.Run(value, func(t *testing.T) {
 			t.Parallel()
-			cfg := apptest.NewConfig(map[string]string{"TEST_VALUE": value})
 			h := apptest.New(t, apptest.Options{})
-			if cfg.ReadString("TEST_VALUE") != value {
-				t.Fatal("configuration leaked")
-			}
 			if err := h.App.RegisterJob(exampleJob{}); err != nil {
 				t.Fatal(err)
 			}

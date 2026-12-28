@@ -114,13 +114,6 @@ func TestInvalidOptionsAndDuplicateJSON(t *testing.T) {
 		_, err := New(op)
 		require.ErrorIs(t, err, ErrInvalidOptions)
 	}
-	for _, raw := range []string{`null`, `[]`, `{}`, `{"a":"AA==","a":"AA=="}`, `{"a":1}`, `{"a":"!"}`, `{} {}`} {
-		keys, err := parseKeys(raw)
-		if err == nil {
-			_, err = New(Options{ActiveKeyID: "a", Keys: keys})
-		}
-		require.Error(t, err)
-	}
 }
 
 func FuzzOpen(f *testing.F) {

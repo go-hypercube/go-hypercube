@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/go-hypercube/go-hypercube/app"
@@ -40,7 +41,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	application, err := app.New(&app.Options{Config: cfg, Cache: memorycache.New(), Logger: slog.Default()})
+	application, err := app.New(&app.Options{Cache: memorycache.New(), Logger: slog.Default()})
 	if err != nil {
 		return err
 	}
@@ -48,7 +49,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	site := web.New(application, web.WithTemplates(templates))
+	decodedKey, err := base64.StdEncoding.DecodeString(cfg.ReadString("APP_KEY"))
+	if err != nil {
+		return err
+	}
+	development, err := strconv.ParseBool(cfg.ReadString("HTTP_DEVELOPMENT"))
+	if err != nil {
+		return err
+	}
+	site := web.New(application, web.WithAddress(cfg.ReadString("HTTP_ADDR")), web.WithDevelopment(development), web.WithCSRFKey(decodedKey), web.WithTemplates(templates))
 	site.Web(webRoutes)
 	site.API("/api", apiRoutes)
 

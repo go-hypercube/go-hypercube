@@ -1,7 +1,7 @@
 # Application tests
 
 `apptest.New(t, apptest.Options{})` returns an unstarted application with its own
-configuration, discard logger, memory cache, cache-backed sessions, and recording
+discard logger, memory cache, cache-backed sessions, and recording
 queue. Register plugins, jobs, and services before calling `h.Start(t.Context())`.
 For HTTP tests, register routes and use `webtest.Prepare` instead.
 
@@ -13,9 +13,8 @@ helper-created cache and derived sessions; explicit `App.Sessions` still works.
 `NoDefaultQueue` suppresses the recorder. `h.Jobs` is nil whenever the default
 queue is replaced or disabled.
 
-`NewConfig(map[string]string{...})` copies its input and never reads the process
-environment. Missing and invalid typed lookups match `config.ErrMissingKey` and
-`config.ErrInvalidValue`. Explicit `Options.App.Config` is used as supplied.
+Application dependencies and service overrides are supplied through typed options.
+The harness creates no configuration store or environment mapping.
 
 `Start` runs Setup then Boot, synchronously. Startup observes the supplied
 context, the owning test's cancellation, and a five-second default deadline.

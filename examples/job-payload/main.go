@@ -35,7 +35,7 @@ func RegisterAndDispatch(ctx context.Context, a *app.App, data []byte) error {
 // RestoreAndRedrive is used after restoring all required persistent keys and
 // restarting workers with the reconstructed protector. Redrive retains ciphertext.
 func RestoreAndRedrive(ctx context.Context, c config.Config, q queue.RedriveProvider) error {
-	protector, err := payload.FromConfig(c)
+	protector, err := payloadOptions(c)
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,7 @@ func FromEnvironment() (*payload.Protector, error) {
 	if err != nil {
 		return nil, err
 	}
-	protector, err := payload.FromConfig(c)
+	protector, err := payloadOptions(c)
 	if err != nil {
 		return nil, err
 	}

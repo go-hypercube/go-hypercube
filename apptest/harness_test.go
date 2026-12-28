@@ -57,13 +57,11 @@ func TestOverridesAndOptOuts(t *testing.T) {
 	q := memoryqueue.New()
 	sessions, err := session.New(session.Options{Store: session.CacheStore{Cache: c}})
 	require.NoError(t, err)
-	cfg := NewConfig(map[string]string{"CUSTOM": "set"})
 	db, err := sql.Open("sqlite3", ":memory:")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	h = New(t, Options{NoDefaultCache: true, NoDefaultQueue: true, App: app.Options{Cache: c, Queue: q, Config: cfg, Sessions: sessions, Database: db, DatabaseDialect: database.SQLite}})
+	h = New(t, Options{NoDefaultCache: true, NoDefaultQueue: true, App: app.Options{Cache: c, Queue: q, Sessions: sessions, Database: db, DatabaseDialect: database.SQLite}})
 	require.Same(t, c, h.App.Cache())
-	require.Same(t, cfg, h.App.Config())
 	require.Same(t, sessions, h.App.Sessions())
 	require.Nil(t, h.Jobs)
 	require.NoError(t, h.Start(t.Context()))
@@ -159,7 +157,7 @@ func TestConstructorFailureRegistersCleanup(t *testing.T) {
 	fake := &testTB{TB: t, ctx: t.Context()}
 	func() {
 		defer func() { require.Equal(t, "fatal", recover()) }()
-		New(fake, Options{App: app.Options{Config: NewConfig(map[string]string{"SESSION_LIFETIME": "bad"})}})
+		New(fake, Options{App: app.Options{Sessions: &session.Provider{}}})
 	}()
 	require.Len(t, fake.cleanups, 1)
 	fake.runCleanup()

@@ -23,7 +23,6 @@ func TestOptionalProviderCombinations(t *testing.T) {
 					configure := func(o *Options) {
 						if !cached {
 							o.Cache = nil
-							o.Config = newFakeConfig(map[string]string{"SESSION_LIFETIME": "invalid"})
 						}
 						if !queued {
 							o.Queue = nil
@@ -65,7 +64,6 @@ func TestQueueFreeOperations(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, sc.Shutdown()) }()
 	a.scheduler = sc
-	require.ErrorIs(t, a.ScheduleDispatch("0 0 1 1 *", "unknown", nil, job.DispatchConfig{}, scheduler.JobConfig{}), queue.ErrQueueRequired)
 	require.Empty(t, sc.Jobs())
 }
 
