@@ -475,3 +475,8 @@ Late configuration continues to panic with `ErrFrozen`.
 `Router.Stateless` creates an API-mode scope without claiming an API fallback
 namespace. It suits isolated document or diagnostic endpoints; parent/scope
 middleware still applies and unrelated unmatched browser requests remain HTML.
+
+The optional `hypercube-openapi` companion provides typed handlers and OpenAPI
+3.1 documents using these hooks. Its pinned compatibility workflow is manual
+during repository bootstrap; publish the pinned companion commit before enabling
+that workflow for pull requests.

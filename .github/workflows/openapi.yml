@@ -1,0 +1,33 @@
+name: OpenAPI companion compatibility
+
+# Manual during repository bootstrap: publish the pinned companion commit before
+# enabling this workflow on pull requests.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  openapi:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hypercube-openapi
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-openapi
+          ref: 2eade93bd3f439707676525d8974cd875934b738
+          path: hypercube-openapi
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-openapi/go.mod
+          cache-dependency-path: hypercube-openapi/go.sum
+      - name: Resolve dependencies against this framework revision
+        run: go mod tidy
+      - name: Test typed contracts against this framework revision
+        run: go test -race -count=1 -timeout=5m ./...
