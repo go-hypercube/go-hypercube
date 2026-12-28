@@ -353,3 +353,20 @@ shutdown integration.
 The standalone `config` loader supplies values only when application code calls it.
 Applications map values into typed service options; app.New requires no configuration store.
 Payload encryption is disabled unless JobPayloadEncryption is explicitly supplied.
+
+## Application data helpers
+
+Optional [SQL transaction scopes](database/README.md) make connection ownership
+explicit. [Typed cursor pagination](pagination/README.md) accepts application
+queries with a stable full ordering tuple. [API resources](resource/README.md)
+map models to explicitly selected response fields before serialization.
+None requires an ORM or an application instance. See the
+[standalone example and SQL-dialect tests](examples/data-helpers/README.md).
+
+Before pushing changes across repositories, run `make ci-check-all` to compile
+Go workflow jobs against their actual companion checkout revisions. Use
+`make ci-test` to execute Go suites against that checkout set with local services.
+See [local CI checks](scripts/README.md) for scope, prerequisites, and logs.
+
+Local CI compatibility: run `make ci-check` before pushing changes. See
+[local CI checks](docs/local-ci.md) for prerequisites, full tests, and logs.
