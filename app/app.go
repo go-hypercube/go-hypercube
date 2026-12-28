@@ -13,6 +13,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/health"
 	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
@@ -30,7 +31,11 @@ import (
 
 // App coordinates the framework lifecycle and shares dependencies with execution scopes.
 type App struct {
-	config config.Config
+	// health runs immutable selected dependency checks.
+	health *health.Runner
+	// draining permanently closes the readiness gate under stateMu.
+	draining bool
+	config   config.Config
 
 	database *sql.DB
 	dialect  database.Dialect
@@ -91,6 +96,10 @@ func New(op *Options) (*App, error) {
 	if err := op.validate(); err != nil {
 		return nil, err
 	}
+	runner, err := health.New(op.Health)
+	if err != nil {
+		return nil, err
+	}
 	protector := op.JobPayloadEncryption
 	if protector == nil {
 		var err error
@@ -131,6 +140,7 @@ func New(op *Options) (*App, error) {
 		files = &storage.Manager{}
 	}
 	application := &App{
+		health:           runner,
 		events:           events,
 		payloadProtector: protector,
 		config:           op.Config,
@@ -171,6 +181,8 @@ func (app *App) Translator() *i18n.Translator { return app.translator.Load() }
 
 // Options supplies application dependencies and optional shared service overrides.
 type Options struct {
+	// Health selects explicit readiness checks; zero enables lifecycle-only health.
+	Health health.Options
 	// JobPayloadEncryption overrides all JOB_PAYLOAD configuration when supplied.
 	JobPayloadEncryption *payload.Protector
 	// Storage optionally supplies immutable typed disk registrations. The caller
