@@ -333,3 +333,14 @@ session still receive `web.ErrSessionUnavailable` from `Context.Session()`.
 
 Run `go run ./examples/stateless` for HTTP without database, cache or queue.
 The browser example `go run ./examples/web` supplies only its session cache.
+
+## Testing applications
+
+Use [`apptest`](apptest/README.md) for an unstarted application with isolated
+memory cache/session storage, a recording queue, and automatic cleanup. Explicit
+application dependencies take precedence; injected resources remain caller-owned.
+[`job/jobtest`](job/jobtest/README.md) records real dispatch submissions without
+starting workers. [`web/webtest`](web/webtest/README.md) prepares the existing
+HTTP handler, sends JSON and credentials through normal middleware, and checks
+responses. See [runnable examples](examples/testing/testing_test.go) for lifecycle,
+HTTP, dispatch recording, and parallel isolation.
