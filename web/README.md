@@ -477,6 +477,6 @@ namespace. It suits isolated document or diagnostic endpoints; parent/scope
 middleware still applies and unrelated unmatched browser requests remain HTML.
 
 The optional `hypercube-openapi` companion provides typed handlers and OpenAPI
-3.1 documents using these hooks. Its pinned compatibility workflow is manual
-during repository bootstrap; publish the pinned companion commit before enabling
-that workflow for pull requests.
+3.1 documents using these hooks. Its pinned compatibility job runs in the main
+Go test workflow, using the same approval policy and final CI check as the other
+integration jobs.

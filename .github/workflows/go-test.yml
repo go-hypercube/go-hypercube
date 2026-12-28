@@ -293,6 +293,33 @@ jobs:
         if: always() && matrix.driver == 's3'
         run: docker rm -f hypercube-ci-s3 || true
 
+  openapi:
+    name: OpenAPI integration
+    needs: approval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hypercube-openapi
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-openapi
+          ref: 2eade93bd3f439707676525d8974cd875934b738
+          path: hypercube-openapi
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-openapi/go.mod
+          cache-dependency-path: |
+            hypercube-openapi/go.sum
+            go-hypercube/go.sum
+      - name: Resolve dependencies against this framework revision
+        run: go mod tidy
+      - name: Test typed contracts against this framework revision
+        run: go test -race -count=1 -timeout=5m -v ./...
+
   lint:
     name: lint
     needs: approval
@@ -318,7 +345,7 @@ jobs:
     name: CI
     # A rejected approval or skipped test job must not satisfy merge protection.
     if: ${{ always() }}
-    needs: [approval, test, auth, storage, lint]
+    needs: [approval, test, auth, storage, openapi, lint]
     runs-on: ubuntu-latest
     defaults:
       run:
