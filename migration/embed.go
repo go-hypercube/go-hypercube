@@ -1,15 +1,15 @@
 package migration
 
 import (
-	"embed"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 
 	"github.com/go-hypercube/go-hypercube/database"
 )
 
-// ExtractFromEmbedFs parses every *.sql file in the root of the given embed.FS.
+// ExtractFromEmbedFs parses every *.sql file in the root of the given fs.FS.
 //
 // Migration files are processed in lexicographical order by file name. Because
 // of this, migration file names should use a sortable format, such as:
@@ -22,7 +22,7 @@ import (
 //	000001_create_users.sql
 //	000002_create_posts.sql
 //
-// Only *.sql files directly in the root of the embed.FS are considered.
+// Only *.sql files directly in the root of the fs.FS are considered.
 // Directories and files with other extensions are ignored.
 //
 // Each migration file must contain both an "up" and a "down" section using the
@@ -103,11 +103,11 @@ import (
 // A migration is invalid when its required "up" or "down" section is missing
 // or does not contain any SQL statements.
 // The dialect is required and selects the database's default quoting rules.
-func ExtractFromEmbedFs(files embed.FS, dialect database.Dialect) ([]*Migration, error) {
+func ExtractFromEmbedFs(files fs.FS, dialect database.Dialect) ([]*Migration, error) {
 	if err := dialect.Validate(); err != nil {
 		return nil, fmt.Errorf("load migrations: %w", err)
 	}
-	entries, err := files.ReadDir(".")
+	entries, err := fs.ReadDir(files, ".")
 	if err != nil {
 		return nil, fmt.Errorf("read migration dir: %w", err)
 	}
@@ -126,7 +126,7 @@ func ExtractFromEmbedFs(files embed.FS, dialect database.Dialect) ([]*Migration,
 	migrations := make([]*Migration, 0, len(names))
 
 	for _, fname := range names {
-		b, err := files.ReadFile(fname)
+		b, err := fs.ReadFile(files, fname)
 		if err != nil {
 			return nil, fmt.Errorf("read migration %q: %w", fname, err)
 		}

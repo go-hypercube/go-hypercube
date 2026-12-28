@@ -1,0 +1,27 @@
+# Project commands
+
+`console.Run` parses project commands before acquiring resources. Supply a factory
+that constructs an unstarted app, registers host components, and returns its owned
+scheduler, a lazy web factory, provider migration hook, and resource cleanup.
+Factories must clean up partial failures themselves. No driver selection or
+configuration lookup is implicit in this package.
+
+The companion CLI builds and invokes the project's `cmd/app` entry point. You can
+also compile and run that executable directly. Propagate signal cancellation to
+Run. Map ErrUsage to exit status 2 and other errors to 1.
+
+Commands: serve, routes, migrate up/status/down/rollback, seed run/status,
+worker, command list/run, and schedule list/run. Use --help on each command.
+`serve --addr` overrides the configured address. List/status commands support
+--json. Migration and seeder status never invoke provider schema initialization.
+Plugin registration and boot remain application code and may perform their own IO.
+
+Serve and routes use web preparation so plugin routes are included. Workers and
+schedulers run only through explicit commands. Memory queues are process-local;
+use a persistent queue for communication between separate commands.
+
+Run stops the scheduler, shuts down the application, then releases injected
+resources with a fresh, bounded context. Schedulers must have bounded stop
+settings; callbacks and worker handlers must honor cancellation. If web returns
+ErrHandlersRunning, resources remain open so live handlers retain their services;
+the process owner must arrange eventual termination or cleanup after draining.

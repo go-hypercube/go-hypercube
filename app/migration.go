@@ -3,8 +3,8 @@ package app
 import (
 	"cmp"
 	"context"
-	"embed"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -52,14 +52,14 @@ func (app *App) RegisterMigration(migrations ...*migration.Migration) error {
 }
 
 // RegisterMigrationFromFs reads every *.sql migration file at the root
-// of the given embed.FS (see migration.ExtractFromEmbedFs for file
+// of the given fs.FS (see migration.ExtractFromEmbedFs for file
 // naming and section-marker requirements), parses them into
 // *migration.Migration values, and registers them under the framework's
 // own namespace via RegisterMigration.
 //
 // Returns an error if the embedded filesystem cannot be read or any
 // migration file fails to parse.
-func (app *App) RegisterMigrationFromFs(files embed.FS) error {
+func (app *App) RegisterMigrationFromFs(files fs.FS) error {
 	app.stateMu.Lock()
 	err := app.registrationErrorLocked()
 	app.stateMu.Unlock()
