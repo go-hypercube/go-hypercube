@@ -206,6 +206,10 @@ func (app *App) failStartup(ctx context.Context, cause error) error {
 // budget includes waiting for an active lifecycle operation. Hooks must honor ctx.
 // Stop workers and the caller-owned scheduler before releasing plugin resources.
 func (app *App) Shutdown(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	app.MarkUnready()
 	ctx, cancel := context.WithTimeout(ctx, defaultShutdownTimeout)
 	defer cancel()
 	run, err := app.beginLifecycle(ctx, phaseStopping)

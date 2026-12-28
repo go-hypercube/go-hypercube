@@ -32,6 +32,7 @@ func run() error {
 		return err
 	}
 	site := web.New(application)
+	site.Health("/health", nil)
 	site.API("/api", func(r *web.Router) {
 		r.Get("/ping", func(c *web.Context) error { return c.JSON(200, map[string]string{"message": "ok"}) })
 	})

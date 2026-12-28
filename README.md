@@ -344,3 +344,10 @@ starting workers. [`web/webtest`](web/webtest/README.md) prepares the existing
 HTTP handler, sends JSON and credentials through normal middleware, and checks
 responses. See [runnable examples](examples/testing/testing_test.go) for lifecycle,
 HTTP, dispatch recording, and parallel isolation.
+
+## Application health
+
+Opt-in liveness, readiness, and authorized diagnostic routes are available through
+`site.Health("/health", authorize)`. Checks use explicit dependency selection and
+bounded contexts. See [the health guide](health/README.md) for configuration and
+shutdown integration.
