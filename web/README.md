@@ -452,3 +452,12 @@ Call `site.Health("/health", nil)` for stateless liveness and readiness routes.
 Supply an authentication-and-authorization callback to register diagnostics.
 See [application health](../health/README.md) for dependency checks, timeout
 budgets, middleware scoping, and embedded-server draining.
+
+## Explicit API resources
+
+Use [resource projection](../resource/README.md) to select response DTO fields
+before calling `c.JSON`. `resource.One`, `resource.Many`, and `resource.Paginated`
+return ordinary envelopes encoded by the server's selected JSON codec. Finish
+mapping before writing so projection errors reach the existing error handler.
+`Router.APIResource` registers routes and does not control serialization.
+See [the standalone data helper example](../examples/data-helpers/README.md).

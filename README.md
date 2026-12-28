@@ -353,3 +353,12 @@ shutdown integration.
 The standalone `config` loader supplies values only when application code calls it.
 Applications map values into typed service options; app.New requires no configuration store.
 Payload encryption is disabled unless JobPayloadEncryption is explicitly supplied.
+
+## Application data helpers
+
+Optional [SQL transaction scopes](database/README.md) make connection ownership
+explicit. [Typed cursor pagination](pagination/README.md) accepts application
+queries with a stable full ordering tuple. [API resources](resource/README.md)
+map models to explicitly selected response fields before serialization.
+None requires an ORM or an application instance. See the
+[standalone example and SQL-dialect tests](examples/data-helpers/README.md).
