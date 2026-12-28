@@ -5,7 +5,8 @@ call `webtest.Prepare(t.Context(), t, server)`. Preparation calls the existing
 `Server.Handler`, including Setup and Boot. The harness owns application cleanup.
 
 `JSONRequest(t, method, target, value)` uses `encoding/json` and sets JSON content
-type and Accept headers. Pass `json.RawMessage` for pre-encoded JSON. A nil value
+type and Accept headers. Requests use `httptest` server semantics, including TLS
+for HTTPS targets and an `example.com` host for relative targets. Pass `json.RawMessage` for pre-encoded JSON. A nil value
 encodes `null`. `Do(t, handler, request)` executes synchronously and returns an
 `httptest.ResponseRecorder`; redirects stay visible and are never followed.
 

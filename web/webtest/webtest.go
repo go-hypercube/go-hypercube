@@ -59,20 +59,25 @@ func Do(tb testing.TB, handler http.Handler, request *http.Request) *httptest.Re
 }
 
 // JSONRequest encodes value with encoding/json and builds a request with the
-// supplied method and target, an application/json content type, and JSON Accept.
+// supplied method and target, inbound server fields, an application/json content
+// type, and JSON Accept. HTTPS targets include TLS; relative targets use example.com.
 // Pass json.RawMessage for pre-encoded JSON; nil encodes JSON null.
-func JSONRequest(tb testing.TB, method, target string, value any) *http.Request {
+func JSONRequest(tb testing.TB, method, target string, value any) (request *http.Request) {
 	tb.Helper()
 	body, err := json.Marshal(value)
 	if err != nil {
 		tb.Fatalf("encode JSON request: %v", err)
 		return nil
 	}
-	request, err := http.NewRequest(method, target, bytes.NewReader(body))
-	if err != nil {
-		tb.Fatalf("construct JSON request: %v", err)
-		return nil
-	}
+	// httptest constructs the inbound fields (including TLS for HTTPS) that a
+	// real HTTP server supplies. Convert its invalid-input panic to a test failure.
+	defer func() {
+		if failure := recover(); failure != nil {
+			tb.Fatalf("construct JSON request: %v", failure)
+			request = nil
+		}
+	}()
+	request = httptest.NewRequest(method, target, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	return request

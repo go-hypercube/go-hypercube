@@ -236,3 +236,26 @@ func (*waitingPlugin) Boot(context.Context, *plugin.App) error { return nil }
 
 // Shutdown records cleanup of partial registration.
 func (p *waitingPlugin) Shutdown(context.Context, *plugin.App) error { p.shutdowns++; return nil }
+
+// TestJSONRequestHasServerSemantics catches client requests changing HTTPS and relative-target behavior.
+func TestJSONRequestHasServerSemantics(t *testing.T) {
+	for _, target := range []string{"/path?value=one", "https://example.test/path?value=one"} {
+		t.Run(target, func(t *testing.T) {
+			request := webtest.JSONRequest(t, http.MethodPost, target, map[string]string{"message": "hello"})
+			response := webtest.Do(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, target, r.RequestURI)
+				require.Equal(t, "/path", r.URL.Path)
+				require.Equal(t, "value=one", r.URL.RawQuery)
+				if strings.HasPrefix(target, "https:") {
+					require.NotNil(t, r.TLS)
+					require.Equal(t, "example.test", r.Host)
+				} else {
+					require.Nil(t, r.TLS)
+					require.Equal(t, "example.com", r.Host)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}), request)
+			require.True(t, webtest.AssertStatus(t, response, http.StatusNoContent))
+		})
+	}
+}
