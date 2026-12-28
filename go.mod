@@ -6,7 +6,7 @@ require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/bytedance/sonic v1.15.5
 	github.com/go-co-op/gocron/v2 v2.22.0
-	github.com/go-hypercube/hypercube-cache-memory v0.0.0-20260806114332-e975c82582c0
+	github.com/go-hypercube/hypercube-cache-memory v0.1.1-0.20261228102121-4894a570f2d4
 	github.com/go-hypercube/hypercube-queue-memory v0.0.0-20261003003617-851cf943d034
 	github.com/go-jose/go-jose/v4 v4.1.4
 	github.com/go-playground/validator/v10 v10.30.6
