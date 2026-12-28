@@ -134,7 +134,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-auth
-          ref: 6f2339cd4c08b3fa2476550269e8f7b9239fc62f
+          ref: 90c726f04c637f75a9eff2c0399bbb4aba5ddbf5
           path: hypercube-auth
       - uses: actions/checkout@v7
         with:
@@ -179,7 +179,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-queue-sql
-          ref: 6d1a98e35ba6fc27006539438d08792f1864e33d
+          ref: 760c3abb1067a73ac008742c17960aa4ae493aed
           path: hypercube-queue-sql
       - uses: actions/checkout@v7
         with:
