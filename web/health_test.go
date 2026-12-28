@@ -210,7 +210,7 @@ func TestHealthUnreadyBeforeHTTPDrain(t *testing.T) {
 // healthApp constructs a provider-free application with owned test cleanup.
 func healthApp(t *testing.T, configure ...func(*app.Options)) *app.App {
 	t.Helper()
-	options := &app.Options{Config: testConfig{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	options := &app.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	for _, fn := range configure {
 		fn(options)
 	}

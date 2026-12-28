@@ -24,7 +24,6 @@ func TestIndependentSQLSessions(t *testing.T) {
 		o.Cache = nil
 		o.Queue = nil
 		o.Sessions = provider
-		o.Config = newFakeConfig(map[string]string{"SESSION_LIFETIME": "invalid"})
 	})
 	require.Nil(t, a.DB())
 	require.Nil(t, a.Cache())

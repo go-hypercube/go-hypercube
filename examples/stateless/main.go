@@ -27,11 +27,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	application, err := app.New(&app.Options{Config: cfg, Logger: slog.Default()})
+	application, err := app.New(&app.Options{Logger: slog.Default()})
 	if err != nil {
 		return err
 	}
-	site := web.New(application)
+	site := web.New(application, web.WithAddress(cfg.ReadString("HTTP_ADDR")))
 	site.Health("/health", nil)
 	site.API("/api", func(r *web.Router) {
 		r.Get("/ping", func(c *web.Context) error { return c.JSON(200, map[string]string{"message": "ok"}) })

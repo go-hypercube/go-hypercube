@@ -9,16 +9,9 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"regexp"
-	"strconv"
-
-	"github.com/go-hypercube/go-hypercube/config"
 )
 
 // Public failure categories contain no supplied values or plaintext.
@@ -89,75 +82,6 @@ func New(options Options) (*Protector, error) {
 	}
 	options.Keys = copied
 	return &Protector{options: options}, nil
-}
-
-// FromConfig reads only JOB_PAYLOAD_REQUIRE_ALL, JOB_PAYLOAD_ACTIVE_KEY_ID,
-// and JOB_PAYLOAD_KEYS. Diagnostics never include supplied values.
-func FromConfig(c config.Config) (*Protector, error) {
-	var op Options
-	if c == nil {
-		return New(op)
-	}
-	if s, ok := c.Lookup("JOB_PAYLOAD_REQUIRE_ALL"); ok {
-		v, err := strconv.ParseBool(s)
-		if err != nil {
-			return nil, fmt.Errorf("JOB_PAYLOAD_REQUIRE_ALL: %w", ErrInvalidOptions)
-		}
-		op.RequireAll = v
-	}
-	active, hasActive := c.Lookup("JOB_PAYLOAD_ACTIVE_KEY_ID")
-	raw, hasKeys := c.Lookup("JOB_PAYLOAD_KEYS")
-	if hasActive != hasKeys || (hasActive && active == "") {
-		return nil, fmt.Errorf("JOB_PAYLOAD_ACTIVE_KEY_ID/JOB_PAYLOAD_KEYS: %w", ErrInvalidOptions)
-	}
-	op.ActiveKeyID = active
-	if hasKeys {
-		keys, err := parseKeys(raw)
-		if err != nil {
-			return nil, fmt.Errorf("JOB_PAYLOAD_KEYS: %w", ErrInvalidOptions)
-		}
-		op.Keys = keys
-	}
-	return New(op)
-}
-
-// parseKeys rejects duplicate IDs and trailing JSON without exposing input.
-func parseKeys(raw string) (map[string][]byte, error) {
-	d := json.NewDecoder(bytes.NewBufferString(raw))
-	t, err := d.Token()
-	if err != nil || t != json.Delim('{') {
-		return nil, ErrInvalidOptions
-	}
-	keys := map[string][]byte{}
-	for d.More() {
-		t, err = d.Token()
-		if err != nil {
-			return nil, ErrInvalidOptions
-		}
-		id, ok := t.(string)
-		if !ok {
-			return nil, ErrInvalidOptions
-		}
-		if _, ok := keys[id]; ok {
-			return nil, ErrInvalidOptions
-		}
-		var value string
-		if d.Decode(&value) != nil {
-			return nil, ErrInvalidOptions
-		}
-		key, err := base64.StdEncoding.Strict().DecodeString(value)
-		if err != nil || base64.StdEncoding.EncodeToString(key) != value {
-			return nil, ErrInvalidOptions
-		}
-		keys[id] = key
-	}
-	if _, err = d.Token(); err != nil {
-		return nil, ErrInvalidOptions
-	}
-	if _, err = d.Token(); err != io.EOF {
-		return nil, ErrInvalidOptions
-	}
-	return keys, nil
 }
 
 // Enabled reports whether new payloads can be sealed. A nil protector is disabled.

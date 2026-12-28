@@ -134,6 +134,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-auth
+          ref: 6f2339cd4c08b3fa2476550269e8f7b9239fc62f
           path: hypercube-auth
       - uses: actions/checkout@v7
         with:
@@ -154,18 +155,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-notification
+          ref: 261e80e518f77f3df8d79ca685b02b0fdeb06acc
           path: hypercube-notification
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-mail
+          ref: b2b0585ccd5cc18e79f2f8787e86656c599e5423
           path: hypercube-mail
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-sms
+          ref: 5151e452ea03bbcb785c4ce6ba5f97671b3dea48
           path: hypercube-sms
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-broadcast
+          ref: 93be47afe07950a97f01d01f418296870b5d0a32
           path: hypercube-broadcast
       - uses: actions/checkout@v7
         with:
@@ -174,6 +179,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-queue-sql
+          ref: 6d1a98e35ba6fc27006539438d08792f1864e33d
           path: hypercube-queue-sql
       - uses: actions/checkout@v7
         with:

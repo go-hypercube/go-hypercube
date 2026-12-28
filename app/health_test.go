@@ -78,7 +78,7 @@ func TestHealthStartupFailure(t *testing.T) {
 
 // TestHealthOptionsValidation rejects bad registrations during construction.
 func TestHealthOptionsValidation(t *testing.T) {
-	o := &Options{Config: newFakeConfig(nil), Logger: slog.Default()}
+	o := &Options{Logger: slog.Default()}
 	o.Health.Timeout = -1
 	_, err := New(o)
 	require.ErrorIs(t, err, health.ErrInvalidOptions)
@@ -143,7 +143,7 @@ func TestHealthShutdownWaitingForBoot(t *testing.T) {
 // newHealthApp creates a provider-free app and owns its cleanup.
 func newHealthApp(t *testing.T, configure ...func(*Options)) *App {
 	t.Helper()
-	o := &Options{Config: newFakeConfig(nil), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	o := &Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	for _, fn := range configure {
 		fn(o)
 	}

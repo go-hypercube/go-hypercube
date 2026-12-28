@@ -21,19 +21,14 @@ import (
 )
 
 // testConfig supplies an empty application configuration.
-type testConfig struct{}
 
 // Lookup reports all optional settings absent.
-func (testConfig) Lookup(string) (string, bool) { return "", false }
 
 // ReadString returns the empty default.
-func (testConfig) ReadString(string) string { return "" }
 
 // ReadInt returns the zero default.
-func (testConfig) ReadInt(string) (int64, error) { return 0, nil }
 
 // ReadFloat returns the zero default.
-func (testConfig) ReadFloat(string) (float64, error) { return 0, nil }
 
 // newSite creates an isolated application with caller-owned mock dependencies.
 func newSite(t *testing.T, logger *slog.Logger, options ...web.Option) *web.Server {
@@ -45,7 +40,7 @@ func newSite(t *testing.T, logger *slog.Logger, options ...web.Option) *web.Serv
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	a, err := app.New(&app.Options{Config: testConfig{}, Logger: logger, Database: db, DatabaseDialect: database.SQLite, Cache: &sessionCache{values: make(map[string]string)}, Queue: memoryqueue.New()})
+	a, err := app.New(&app.Options{Logger: logger, Database: db, DatabaseDialect: database.SQLite, Cache: &sessionCache{values: make(map[string]string)}, Queue: memoryqueue.New()})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

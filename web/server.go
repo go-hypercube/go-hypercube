@@ -44,8 +44,8 @@ type Server struct {
 }
 
 // New creates a server backed by application without booting it or listening.
-// Register routes before calling Handler or Run. Preparation reads application
-// configuration and applies options in order; each Server can be prepared only once.
+// Register routes before calling Handler or Run. Preparation starts with defaults
+// and applies options in order; each Server can be prepared only once.
 func New(application *app.App, options ...Option) *Server {
 	return &Server{Router: &Router{registry: &registry{}, source: "application"}, application: application, options: options}
 }
@@ -100,10 +100,7 @@ func (s *Server) prepare(ctx context.Context) (http.Handler, error) {
 		return nil, errors.New("web application is required")
 	}
 	var err error
-	s.config, err = OptionsFromConfig(s.application.Config())
-	if err != nil {
-		return nil, err
-	}
+	s.config = DefaultOptions()
 	for _, o := range s.options {
 		o(&s.config)
 	}

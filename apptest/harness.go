@@ -55,7 +55,7 @@ type Harness struct {
 	}
 }
 
-// New constructs an unstarted app with isolated configuration, a discard logger,
+// New constructs an unstarted app with a discard logger,
 // fresh memory cache/session storage, and a fresh recording queue. Explicit App
 // dependencies win, including when the corresponding default is disabled.
 // Cleanup is registered before construction can fail and uses a fresh context.
@@ -78,9 +78,6 @@ func New(tb testing.TB, opts Options) *Harness {
 		return nil
 	}
 	dependencies := opts.App
-	if dependencies.Config == nil {
-		dependencies.Config = NewConfig(nil)
-	}
 	if dependencies.Logger == nil {
 		dependencies.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
