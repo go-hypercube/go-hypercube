@@ -461,3 +461,17 @@ return ordinary envelopes encoded by the server's selected JSON codec. Finish
 mapping before writing so projection errors reach the existing error handler.
 `Router.APIResource` registers routes and does not control serialization.
 See [the standalone data helper example](../examples/data-helpers/README.md).
+
+## Route preparation extensions
+
+`Server.AfterRoutes(func(context.Context, []*web.Route) error)` runs synchronous
+callbacks after application and plugin routes are collected, frozen and validated.
+Callbacks run once, in registration order, before the handler is published or a
+listener is opened. Each callback receives its own slice of frozen route handles;
+`Route.Info()` returns detached metadata. Honor the preparation context and return
+errors to fail startup with normal application cleanup. Nil callbacks are invalid.
+Late configuration continues to panic with `ErrFrozen`.
+
+`Router.Stateless` creates an API-mode scope without claiming an API fallback
+namespace. It suits isolated document or diagnostic endpoints; parent/scope
+middleware still applies and unrelated unmatched browser requests remain HTML.

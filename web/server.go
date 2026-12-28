@@ -35,6 +35,8 @@ type Server struct {
 	started     bool
 	// beforeRouting runs outside route matching and browser session middleware.
 	beforeRouting []Middleware
+	// afterRoutes validates frozen routes before publishing the handler.
+	afterRoutes []func(context.Context, []*Route) error
 	// apiScopes match prefixes separately so overlapping wildcard scopes can coexist.
 	apiScopes []*http.ServeMux
 	sessions  *session.Provider
@@ -220,6 +222,20 @@ func (s *Server) prepare(ctx context.Context) (http.Handler, error) {
 			return nil, fmt.Errorf("%s: %w", r.router.source, err)
 		}
 		patterns[pattern] = r
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	for _, callback := range s.afterRoutes {
+		if callback == nil {
+			return nil, fmt.Errorf("%w: nil after-routes callback", ErrInvalidRoute)
+		}
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err = callback(ctx, append([]*Route(nil), s.registry.routes...)); err != nil {
+			return nil, fmt.Errorf("prepare routes: %w", err)
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
