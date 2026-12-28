@@ -46,18 +46,18 @@ func TestAuthIntegrationCheckouts(t *testing.T) {
 		t.Fatal("auth integration job missing")
 	}
 	checkouts := map[string]string{}
-	download := false
+	resolved := false
 	for _, step := range job.Steps {
-		if strings.Contains(step.Run, "go mod download") {
-			download = true
+		if strings.Contains(step.Run, "go mod tidy") {
+			resolved = true
 			break
 		}
 		if strings.HasPrefix(step.Uses, "actions/checkout@") {
 			checkouts[step.With["path"]] = step.With["repository"]
 		}
 	}
-	if !download {
-		t.Fatal("auth dependency download step missing")
+	if !resolved {
+		t.Fatal("auth dependency resolution step missing")
 	}
 	// Auth's go.mod uses sibling replacements; notification and delivery tests
 	// also exercise the memory cache, queue, and broadcast drivers.
@@ -71,7 +71,7 @@ func TestAuthIntegrationCheckouts(t *testing.T) {
 	} {
 		repository, ok := checkouts[name]
 		if !ok {
-			t.Errorf("missing sibling checkout %q before go mod download", name)
+			t.Errorf("missing sibling checkout %q before dependency resolution", name)
 			continue
 		}
 		if name != "go-hypercube" && repository != "go-hypercube/"+name {

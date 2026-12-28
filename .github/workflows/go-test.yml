@@ -189,8 +189,10 @@ jobs:
           cache-dependency-path: "hypercube-auth/go.sum"
           cache: true
 
-      - name: Download dependencies
-        run: go mod download
+      # The framework checkout can change the companion's selected dependencies.
+      # Refresh its module graph and checksums before testing that combination.
+      - name: Resolve dependencies against the checked-out framework
+        run: go mod tidy
 
       - name: Run tests with race
         env:
