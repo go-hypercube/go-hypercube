@@ -21,6 +21,9 @@ DATA_HELPERS_DRIVER=mysql DATA_HELPERS_DIALECT=mysql \
   DATA_HELPERS_DSN="$MYSQL_DSN" go run ./examples/data-helpers
 ```
 
+A blank DSN is rejected before opening the database, so unset variables cannot
+silently select ambient driver defaults.
+
 The executable owns its pool, creates `data_helper_users`, and drops only the
 table it successfully created. It refuses an existing table. Schema operations
 are outside transactions because MySQL DDL commits implicitly. The complete run
@@ -30,8 +33,10 @@ are `postgres`, `mysql`, and `sqlite` respectively.
 
 Repositories accept `database.DBTX`, so the same functions use a caller-owned
 pool or the executor passed to `database.WithTx`. Close query rows before a
-transaction callback returns. The helper closes neither your pool nor a borrowed
-connection, and has no implicit context-based transaction lookup.
+transaction callback returns. The helper never explicitly closes your pool or borrowed connection. After
+cancellation, database/sql may discard a borrowed connection depending on the
+driver; reuse is not guaranteed, and automatic rollback errors are not observable
+by the helper. There is no implicit context-based transaction lookup.
 
 The SQL adapter is intentionally application code. It orders by
 `sort_rank ASC, id ASC`, always applies a server-selected tenant ID, and uses:

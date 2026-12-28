@@ -120,3 +120,13 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	require.NoError(t, err)
 	require.Empty(t, empty)
 }
+
+// TestRunRequiresDSN rejects missing explicit configuration before any SQL connection is opened.
+func TestRunRequiresDSN(t *testing.T) {
+	for _, dsn := range []string{"", " \t\n"} {
+		// An invalid driver proves validation happens before sql.Open, without
+		// relying on local PostgreSQL defaults or making network connections.
+		err := run(t.Context(), "driver-must-not-be-opened", dsn, database.Postgres)
+		require.ErrorContains(t, err, "DSN is required")
+	}
+}

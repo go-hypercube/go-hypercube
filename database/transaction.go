@@ -33,7 +33,10 @@ type Beginner interface {
 // executor, close its rows, and finish before fn returns. The executor must not be
 // retained. No callback retry, implicit nesting, or savepoint handling is provided.
 // Callback panics propagate unchanged after rollback; rollback errors during a
-// panic are discarded. Other cleanup errors are joined with the primary error.
+// panic are discarded. Observed cleanup errors are joined with the primary error.
+// After cancellation, database/sql may roll back asynchronously and discard a
+// connection depending on driver support; its automatic rollback errors are not
+// observable here. Borrowed connection reuse after cancellation is not guaranteed.
 // Callers should supply a deadline and make callback work honor ctx.
 func WithTx(ctx context.Context, db Beginner, opts *sql.TxOptions, fn func(context.Context, DBTX) error) (err error) {
 	if reflectutil.IsNil(db) || fn == nil {

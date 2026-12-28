@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/database"
@@ -38,6 +39,9 @@ func main() {
 func run(ctx context.Context, driver, dsn string, dialect database.Dialect) (err error) {
 	if err := dialect.Validate(); err != nil {
 		return err
+	}
+	if strings.TrimSpace(dsn) == "" {
+		return errors.New("example database DSN is required")
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {

@@ -152,3 +152,26 @@ func TestWithTxOptions(t *testing.T) {
 	require.Equal(t, opts, b.options)
 	require.NotSame(t, opts, b.options)
 }
+
+// TestWithTxBorrowedConnectionCancellation allows database/sql's rollback to win
+// and verifies that its driver-dependent discard is reported without a commit.
+func TestWithTxBorrowedConnectionCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, mock := transactionMock(t)
+		conn, err := db.Conn(t.Context())
+		require.NoError(t, err)
+		mock.ExpectBegin()
+		mock.ExpectRollback()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		err = WithTx(ctx, conn, nil, func(context.Context, DBTX) error {
+			cancel()
+			synctest.Wait() // database/sql completes automatic rollback and discard.
+			return nil
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		_, err = conn.ExecContext(t.Context(), "UPDATE")
+		require.ErrorIs(t, err, sql.ErrConnDone)
+		require.ErrorIs(t, conn.Close(), sql.ErrConnDone)
+	})
+}
