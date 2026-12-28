@@ -445,3 +445,10 @@ middleware and requires an already-authorized session.
 See [session configuration and examples](../session/README.md).
 
 `web.BearerSessions(provider)` returns `(web.Middleware, error)`. Check the setup error before installing the middleware; nil or invalid providers are rejected. Browser routes require a valid explicit web or application session provider. Stateless API routes need neither cache nor sessions.
+
+## Health probes
+
+Call `site.Health("/health", nil)` for stateless liveness and readiness routes.
+Supply an authentication-and-authorization callback to register diagnostics.
+See [application health](../health/README.md) for dependency checks, timeout
+budgets, middleware scoping, and embedded-server draining.

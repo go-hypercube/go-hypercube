@@ -449,6 +449,7 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, h http.Handle
 	case serveErr = <-done:
 		done = nil
 	}
+	s.application.MarkUnready()
 	requestsDone := tracker.stop()
 	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.config.ShutdownTimeout)
 	shutdownErr := server.Shutdown(shutdown)
