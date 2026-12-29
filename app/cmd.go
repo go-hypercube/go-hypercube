@@ -7,6 +7,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/cmd"
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
+	"github.com/go-hypercube/go-hypercube/namespaced"
 )
 
 // RegisterCommand registers cmds under the framework's own reserved
@@ -94,4 +95,11 @@ func (app *App) RunCommand(ctx context.Context, namespace, cmdName string, args 
 			Storage:         app.storage,
 		},
 	))
+}
+
+// Commands returns a detached snapshot of all registered commands.
+func (app *App) Commands() namespaced.NamespacedSlice[cmd.Command] {
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	return snapshotEntries(app.cmds)
 }

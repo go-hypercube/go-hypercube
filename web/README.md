@@ -2,7 +2,7 @@
 
 `web` is the first-party HTTP entry point. It uses the core application's services
 and plugins; core applications do not need to import it. Project generation and
-choosing database/cache drivers belong to the future CLI.
+choosing database/cache drivers belong to the companion [CLI](https://github.com/go-hypercube/cli). The framework `console` package runs generated project commands.
 
 ```go
 site := web.New(application, web.WithTemplates(templateFS), web.WithCSRFKey(persistentCSRFKey))

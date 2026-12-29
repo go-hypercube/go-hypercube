@@ -1,0 +1,395 @@
+// Package console runs project commands using the host application's bootstrap.
+// It never selects drivers or reads application configuration implicitly.
+package console
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"text/tabwriter"
+	"time"
+
+	"github.com/go-hypercube/go-hypercube/app"
+	"github.com/go-hypercube/go-hypercube/scheduler"
+	"github.com/go-hypercube/go-hypercube/web"
+)
+
+// ErrUsage identifies an invalid command or argument.
+var ErrUsage = errors.New("invalid command usage")
+
+// Application holds resources owned by one invocation. Construction must not boot
+// the application or migrate schemas. The factory cleans up partial failures.
+type Application struct {
+	// App contains all host registrations and selected dependencies.
+	App *app.App
+	// Web constructs a fresh, configured server when serving or listing routes.
+	Web func(...web.Option) (*web.Server, error)
+	// Scheduler is owned by this invocation, even when it is never started.
+	Scheduler *scheduler.Scheduler
+	// MigrateInfrastructure initializes provider schemas only during migrate up.
+	MigrateInfrastructure func(context.Context) error
+	// Close releases injected resources after application and scheduler shutdown.
+	Close func(context.Context) error
+}
+
+// Options supplies construction and command output. Nil writers discard output.
+type Options struct {
+	// Factory constructs one unstarted application and its owned resources.
+	Factory func(context.Context) (*Application, error)
+	// Stdout receives results; Stderr receives usage diagnostics.
+	Stdout, Stderr io.Writer
+}
+
+// request is a validated command invocation, parsed before resource acquisition.
+type request struct {
+	command, action, namespace, name, address string
+	args                                      []string
+	json                                      bool
+	force                                     bool
+	steps                                     int
+	worker                                    app.WorkerOptions
+	timeout                                   time.Duration
+}
+
+// Run parses and executes a command. The caller owns signal cancellation and
+// process exit codes. Help succeeds without invoking Factory.
+func Run(ctx context.Context, args []string, options Options) (err error) {
+	if options.Stdout == nil {
+		options.Stdout = io.Discard
+	}
+	if options.Stderr == nil {
+		options.Stderr = io.Discard
+	}
+	r, err := parse(args, options.Stdout, options.Stderr)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return nil
+	}
+	if options.Factory == nil {
+		return errors.New("console factory is required")
+	}
+	if r.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.timeout)
+		defer cancel()
+	}
+	a, err := options.Factory(ctx)
+	if err != nil {
+		return fmt.Errorf("bootstrap application: %w", err)
+	}
+	if a == nil {
+		return errors.New("console factory returned nil application")
+	}
+	defer func() {
+		// Active web handlers must retain access to injected dependencies.
+		if errors.Is(err, web.ErrHandlersRunning) {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if a.Scheduler != nil {
+			err = errors.Join(err, a.Scheduler.Shutdown())
+		}
+		if a.App != nil {
+			err = errors.Join(err, a.App.Shutdown(cleanup))
+		}
+		if a.Close != nil {
+			err = errors.Join(err, a.Close(cleanup))
+		}
+	}()
+	if a.App == nil {
+		return errors.New("console application is required")
+	}
+	if r.command == "serve" || r.command == "routes" {
+		if a.Web == nil {
+			return errors.New("web server factory is required")
+		}
+		var overrides []web.Option
+		if r.address != "" {
+			overrides = append(overrides, web.WithAddress(r.address))
+		}
+		site, e := a.Web(overrides...)
+		if e != nil {
+			return e
+		}
+		if site == nil {
+			return errors.New("web server factory returned nil")
+		}
+		if r.command == "serve" {
+			return site.Run(ctx)
+		}
+		if _, e = site.Handler(ctx); e != nil {
+			return e
+		}
+		return output(options.Stdout, r.json, site.Routes())
+	}
+	if err = a.App.Setup(ctx); err != nil {
+		return err
+	}
+	boot := r.command == "worker" || r.command == "schedule" || (r.command == "seed" && r.action == "run") || (r.command == "command" && r.action == "run")
+	if boot {
+		if err = a.App.Boot(ctx); err != nil {
+			return err
+		}
+	}
+	switch r.command {
+	case "migrate":
+		switch r.action {
+		case "status":
+			state, e := a.App.MigrationState(ctx)
+			if e != nil {
+				return e
+			}
+			if r.namespace != "" {
+				selected := state[:0]
+				for _, s := range state {
+					if s.Namespace == r.namespace {
+						selected = append(selected, s)
+					}
+				}
+				state = selected
+			}
+			return output(options.Stdout, r.json, state)
+		case "up":
+			if a.MigrateInfrastructure != nil {
+				if e := a.MigrateInfrastructure(ctx); e != nil {
+					return fmt.Errorf("migrate providers: %w", e)
+				}
+			}
+			if r.namespace == "" {
+				return a.App.MigrateAllUp(ctx)
+			}
+			ms := a.App.Migrations().GetNamespace(r.namespace)
+			if len(ms) == 0 {
+				return fmt.Errorf("no migrations in namespace %q", r.namespace)
+			}
+			return a.App.RunMigrationsUpTo(ctx, r.namespace, ms[len(ms)-1].Name())
+		case "down":
+			if r.namespace == "" {
+				return a.App.MigrateAllDown(ctx)
+			}
+			return a.App.RunMigrationsDownTo(ctx, r.namespace, "")
+		case "rollback":
+			return a.App.RollbackSteps(ctx, r.namespace, r.steps)
+		}
+	case "seed":
+		if r.action == "status" {
+			state, e := a.App.SeederState(ctx)
+			if e != nil {
+				return e
+			}
+			if r.namespace != "" {
+				selected := state[:0]
+				for _, s := range state {
+					if s.Namespace == r.namespace {
+						selected = append(selected, s)
+					}
+				}
+				state = selected
+			}
+			return output(options.Stdout, r.json, state)
+		}
+		if r.name != "" {
+			return a.App.RunSeeder(ctx, r.namespace, r.name, r.force)
+		}
+		if r.namespace != "" {
+			return a.App.RunSeedersForNamespace(ctx, r.namespace, r.force)
+		}
+		return a.App.SeedAll(ctx, r.force)
+	case "worker":
+		return a.App.Worker(ctx, r.worker)
+	case "command":
+		if r.action == "list" {
+			rows := make([]commandInfo, 0)
+			for _, c := range a.App.Commands() {
+				if r.namespace == "" || r.namespace == c.Namespace {
+					rows = append(rows, commandInfo{c.Namespace, c.Item.Name()})
+				}
+			}
+			return output(options.Stdout, r.json, rows)
+		}
+		result, e := a.App.RunCommand(ctx, r.namespace, r.name, r.args...)
+		if e != nil {
+			return e
+		}
+		if result == nil {
+			return nil
+		}
+		return json.NewEncoder(options.Stdout).Encode(result)
+	case "schedule":
+		if a.Scheduler == nil {
+			return app.ErrSchedulerUnavailable
+		}
+		if r.action == "list" {
+			rows := make([]scheduleInfo, 0)
+			for _, j := range a.App.ScheduledJobs() {
+				rows = append(rows, scheduleInfo{j.ID().String(), j.Name(), j.Tags()})
+			}
+			return output(options.Stdout, r.json, rows)
+		}
+		a.Scheduler.Start()
+		<-ctx.Done()
+		return nil
+	}
+	return nil
+}
+
+// commandInfo is the detached public command listing row.
+type (
+	commandInfo struct {
+		Namespace string
+		Name      string
+	}
+	// scheduleInfo is a scheduler listing row without live job handles.
+	scheduleInfo struct {
+		ID   string
+		Name string
+		Tags []string
+	}
+)
+
+// parse validates the entire invocation without invoking application code.
+func parse(args []string, out, diagnostics io.Writer) (*request, error) {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		_, err := fmt.Fprintln(out, "Commands: serve, migrate [up|status|rollback|down], seed [run|status], worker, routes, command [list|run], schedule [list|run]")
+		return nil, err
+	}
+	r := &request{command: args[0], steps: 1}
+	args = args[1:]
+	switch r.command {
+	case "serve", "worker", "routes":
+	case "migrate":
+		r.action = "up"
+	case "seed":
+		r.action = "run"
+	case "command", "schedule":
+		r.action = "list"
+	default:
+		return nil, fmt.Errorf("%w: unknown command %q", ErrUsage, r.command)
+	}
+	if r.action != "" && len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
+		r.action = args[0]
+		args = args[1:]
+	}
+	valid := map[string][]string{"migrate": {"up", "status", "rollback", "down"}, "seed": {"run", "status"}, "command": {"list", "run"}, "schedule": {"list", "run"}}
+	if choices, ok := valid[r.command]; ok {
+		found := false
+		for _, v := range choices {
+			found = found || v == r.action
+		}
+		if !found {
+			return nil, fmt.Errorf("%w: unknown %s action %q", ErrUsage, r.command, r.action)
+		}
+	}
+	if r.command == "command" && r.action == "run" {
+		if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+			_, err := fmt.Fprintln(out, "command run <name> [--namespace owner] -- [arguments]")
+			return nil, err
+		}
+		if len(args) == 0 {
+			return nil, fmt.Errorf("%w: command name required", ErrUsage)
+		}
+		r.name = args[0]
+		args = args[1:]
+	}
+	f := flag.NewFlagSet(r.command, flag.ContinueOnError)
+	f.SetOutput(diagnostics)
+	if r.command == "serve" {
+		f.StringVar(&r.address, "addr", "", "HTTP listen address override")
+	}
+	f.DurationVar(&r.timeout, "timeout", 0, "overall execution deadline (zero disables)")
+	if r.command == "migrate" || r.command == "seed" || r.command == "command" {
+		f.StringVar(&r.namespace, "namespace", "", "registration namespace")
+	}
+	if r.command == "routes" || r.action == "status" || r.action == "list" {
+		f.BoolVar(&r.json, "json", false, "emit JSON")
+	}
+	if r.command == "seed" && r.action == "run" {
+		f.StringVar(&r.name, "name", "", "single seeder name")
+		f.BoolVar(&r.force, "force", false, "rerun completed seeders")
+	}
+	if r.command == "migrate" && r.action == "rollback" {
+		f.IntVar(&r.steps, "steps", 1, "number of migrations to revert")
+	}
+	if r.command == "worker" {
+		f.StringVar(&r.worker.QueueName, "queue", "", "queue name (required)")
+		f.IntVar(&r.worker.Concurrency, "concurrency", 1, "concurrent consumers")
+		f.DurationVar(&r.worker.JobTimeout, "job-timeout", time.Minute, "handler timeout")
+		f.DurationVar(&r.worker.SettlementTimeout, "settlement-timeout", 5*time.Second, "settlement timeout")
+	}
+	if e := f.Parse(args); e != nil {
+		if errors.Is(e, flag.ErrHelp) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%w: %v", ErrUsage, e)
+	}
+	r.args = f.Args()
+	if len(r.args) > 0 && (r.command != "command" || r.action != "run") {
+		return nil, fmt.Errorf("%w: unexpected positional arguments", ErrUsage)
+	}
+	if r.timeout < 0 || r.steps <= 0 {
+		return nil, fmt.Errorf("%w: timeouts must be nonnegative and steps positive", ErrUsage)
+	}
+	if r.command == "worker" && (r.worker.QueueName == "" || r.worker.Concurrency <= 0 || r.worker.JobTimeout <= 0 || r.worker.SettlementTimeout <= 0) {
+		return nil, fmt.Errorf("%w: queue and positive worker limits required", ErrUsage)
+	}
+	if (r.command == "command" && r.action == "run") || r.name != "" || r.action == "rollback" {
+		if r.namespace == "" {
+			r.namespace = "owner"
+		}
+	}
+	return r, nil
+}
+
+// output renders stable JSON or a human-readable table from supported snapshots.
+func output(w io.Writer, asJSON bool, value any) error {
+	if asJSON {
+		return json.NewEncoder(w).Encode(value)
+	}
+	var buffer bytes.Buffer
+	t := tabwriter.NewWriter(&buffer, 0, 4, 2, ' ', 0)
+	switch rows := value.(type) {
+	case []web.RouteInfo:
+		_, _ = fmt.Fprintln(t, "METHOD\tPATH\tNAME\tSOURCE\tAPI")
+		for _, r := range rows {
+			_, _ = fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%t\n", r.Method, r.Path, r.Name, r.Source, r.API)
+		}
+	case []commandInfo:
+		_, _ = fmt.Fprintln(t, "NAMESPACE\tNAME")
+		for _, r := range rows {
+			_, _ = fmt.Fprintf(t, "%s\t%s\n", r.Namespace, r.Name)
+		}
+	case []scheduleInfo:
+		_, _ = fmt.Fprintln(t, "ID\tNAME\tTAGS")
+		for _, r := range rows {
+			_, _ = fmt.Fprintf(t, "%s\t%s\t%v\n", r.ID, r.Name, r.Tags)
+		}
+	case []*app.NamespaceMigrationState:
+		_, _ = fmt.Fprintln(t, "NAMESPACE\tNAME\tAPPLIED\tTIMESTAMP")
+		for _, ns := range rows {
+			for _, r := range ns.Statuses {
+				_, _ = fmt.Fprintf(t, "%s\t%s\t%t\t%v\n", r.Namespace, r.Name, r.Applied, r.AppliedAt)
+			}
+		}
+	case []*app.NamespaceSeederState:
+		_, _ = fmt.Fprintln(t, "NAMESPACE\tNAME\tHAS RUN\tRAN AT")
+		for _, ns := range rows {
+			for _, r := range ns.Statuses {
+				_, _ = fmt.Fprintf(t, "%s\t%s\t%t\t%v\n", r.Namespace, r.Name, r.HasRun, r.RanAt)
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported console output %T", value)
+	}
+	if err := t.Flush(); err != nil {
+		return err
+	}
+	_, err := w.Write(buffer.Bytes())
+	return err
+}
