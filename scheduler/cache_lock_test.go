@@ -309,3 +309,71 @@ func TestNativeCacheLockerAcquisitionTimeout(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
 }
+
+// startupContext permits deterministic cancellation or clock advancement while
+// the callback's execution context is being created.
+type startupContext struct {
+	// Context retains cancellation and values from the real parent.
+	context.Context
+	// onDeadline runs when the deadline is queried.
+	onDeadline func()
+	// deadline optionally supplies a parent deadline whose timer is pending.
+	deadline time.Time
+}
+
+// Deadline exposes the controlled startup boundary.
+func (c startupContext) Deadline() (time.Time, bool) {
+	c.onDeadline()
+	if !c.deadline.IsZero() {
+		return c.deadline, true
+	}
+	return c.Context.Deadline()
+}
+
+// TestScheduledCacheLockStartup rechecks cancellation and expiry after setup.
+func TestScheduledCacheLockStartup(t *testing.T) {
+	for _, scenario := range []string{"canceled", "expired", "pending parent timer"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				parent, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				acquired := false
+				triggered := false
+				ran := false
+				released := 0
+				ctx := startupContext{Context: parent, onDeadline: func() {
+					if acquired && !triggered {
+						triggered = true
+						switch scenario {
+						case "canceled":
+							cancel()
+						case "expired":
+							time.Sleep(2 * time.Second)
+						}
+					}
+				}}
+				if scenario == "pending parent timer" {
+					ctx.deadline = time.Now().Add(50 * time.Millisecond)
+				}
+				store := &lockStore{acquire: func(context.Context, string, time.Duration) (cache.Lock, error) {
+					acquired = true
+					if scenario == "pending parent timer" {
+						time.Sleep(100 * time.Millisecond)
+					}
+					return &callbackLock{release: func(context.Context) error { released++; return nil }}, nil
+				}}
+				err := runCacheLocked(ctx, LockConfig{Cache: store, TTL: time.Second, Key: "key"}, func(context.Context) error { ran = true; return nil })
+				require.False(t, ran)
+				require.Equal(t, 1, released)
+				switch scenario {
+				case "canceled":
+					require.ErrorIs(t, err, context.Canceled)
+				case "expired":
+					require.ErrorIs(t, err, cache.ErrLockLost)
+				default:
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				}
+			})
+		})
+	}
+}

@@ -69,6 +69,8 @@ func acquireCacheLock(ctx context.Context, config LockConfig) (cache.Lock, time.
 			err = cache.ErrLockLost
 		case acquisition.Err() != nil:
 			err = acquisition.Err()
+		case contextDeadlineExpired(acquisition):
+			err = context.DeadlineExceeded
 		case l == nil:
 			err = cache.ErrLockLost
 		}
@@ -108,6 +110,15 @@ func runCacheLocked(ctx context.Context, config LockConfig, task func(context.Co
 	}()
 	execution, cancel := context.WithDeadlineCause(ctx, deadline, cache.ErrLockLost)
 	defer cancel()
+	if !time.Now().Before(deadline) {
+		return cache.ErrLockLost
+	}
+	if cause := context.Cause(execution); cause != nil {
+		return cause
+	}
+	if contextDeadlineExpired(execution) {
+		return context.DeadlineExceeded
+	}
 	err = task(execution)
 	if !time.Now().Before(deadline) {
 		return errors.Join(err, cache.ErrLockLost)
@@ -165,4 +176,10 @@ func (l *nativeCacheLock) Unlock(context.Context) error {
 		slog.Error("native scheduled cache lock ownership lost", "err", err)
 	}
 	return err
+}
+
+// contextDeadlineExpired checks wall time even when a context timer is pending.
+func contextDeadlineExpired(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && !time.Now().Before(deadline)
 }
