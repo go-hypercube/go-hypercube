@@ -52,7 +52,7 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	fixtures := []user{{1, 1, "Ada", "PRIVATE_HASH"}, {2, 1, "Grace", "PRIVATE_HASH"}, {3, 1, "Linus", "PRIVATE_HASH"}, {4, 2, "Ken", "PRIVATE_HASH"}, {9007199254740993, 9007199254740993, "Large", "PRIVATE_HASH"}}
 	require.NoError(t, database.WithTx(ctx, db, nil, func(ctx context.Context, tx database.DBTX) error {
 		for _, u := range fixtures {
-			if err := insertUser(ctx, tx, dialect, 7, u); err != nil {
+			if err := insertUser(ctx, tx, dialect, 7, &u); err != nil {
 				return err
 			}
 		}
@@ -60,12 +60,12 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	}))
 	failure := errors.New("rollback requested")
 	require.ErrorIs(t, database.WithTx(ctx, db, nil, func(ctx context.Context, tx database.DBTX) error {
-		if err := insertUser(ctx, tx, dialect, 7, user{99, 1, "Rollback", "SECRET"}); err != nil {
+		if err := insertUser(ctx, tx, dialect, 7, &user{99, 1, "Rollback", "SECRET"}); err != nil {
 			return err
 		}
 		return failure
 	}), failure)
-	require.NoError(t, insertUser(ctx, db, dialect, 8, user{88, 9007199254740994, "Other tenant", "SECRET"}))
+	require.NoError(t, insertUser(ctx, db, dialect, 8, &user{88, 9007199254740994, "Other tenant", "SECRET"}))
 	require.NoError(t, db.PingContext(ctx))
 	for _, descending := range []bool{false, true} {
 		for _, size := range []int{1, 2, 100} {
@@ -105,8 +105,8 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	require.Equal(t, int64(2), first.Items[1].ID)
 	_, err = db.ExecContext(ctx, "DELETE FROM data_helper_users WHERE id = "+dialect.Placeholder(1), 2)
 	require.NoError(t, err)
-	require.NoError(t, insertUser(ctx, db, dialect, 7, user{10, 0, "Before boundary", "SECRET"}))
-	require.NoError(t, insertUser(ctx, db, dialect, 7, user{11, 1, "After boundary", "SECRET"}))
+	require.NoError(t, insertUser(ctx, db, dialect, 7, &user{10, 0, "Before boundary", "SECRET"}))
+	require.NoError(t, insertUser(ctx, db, dialect, 7, &user{11, 1, "After boundary", "SECRET"}))
 	next, err := p.Page(ctx, pagination.Request{Limit: 100, After: first.NextCursor})
 	require.NoError(t, err)
 	ids := make([]int64, 0, len(next.Items))

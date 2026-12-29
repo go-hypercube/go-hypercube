@@ -64,15 +64,26 @@ func createUsersIndex(ctx context.Context, db database.DBTX) error {
 	return nil
 }
 
-// insertUser binds every row value and works with pools or transaction executors.
-func insertUser(ctx context.Context, db database.DBTX, dialect database.Dialect, tenant int64, u user) error {
+// insertUser binds row values and copies the database-generated identity into u.
+func insertUser(ctx context.Context, db database.DBTX, dialect database.Dialect, tenant int64, u *user) error {
 	if err := dialect.Validate(); err != nil {
 		return err
 	}
 	query := "INSERT INTO data_helper_users (tenant_id, sort_rank, name, password_hash) VALUES (" + dialect.Placeholder(1) + ", " + dialect.Placeholder(2) + ", " + dialect.Placeholder(3) + ", " + dialect.Placeholder(4) + ")"
-	_, err := db.ExecContext(ctx, query, tenant, u.Rank, u.Name, u.PasswordHash)
+	args := []any{tenant, u.Rank, u.Name, u.PasswordHash}
+	if dialect == database.Postgres {
+		if err := db.QueryRowContext(ctx, query+" RETURNING id", args...).Scan(&u.ID); err != nil {
+			return fmt.Errorf("insert example user: %w", err)
+		}
+		return nil
+	}
+	result, err := db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("insert example user: %w", err)
+	}
+	u.ID, err = result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("read example user identity: %w", err)
 	}
 	return nil
 }
