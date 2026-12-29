@@ -53,13 +53,19 @@ var ErrDuplicateID = errors.New("scheduled job ID already exists")
 // Use the host namespace or a plugin namespace; ownership is stored as a
 // reserved "namespace:<name>" tag.
 type JobConfig struct {
-	ID        uuid.UUID
-	Name      string
+	// ID optionally selects the schedule identifier.
+	ID uuid.UUID
+	// Name identifies the schedule and its default shared lock key.
+	Name string
+	// Namespace scopes schedule ownership and default shared lock keys.
 	Namespace string
-	Tags      []string
+	// Tags adds caller metadata alongside the reserved namespace tag.
+	Tags []string
 	// Options configures execution, for example WithContext or WithSingletonMode.
 	// ID, Name, and Tags above take precedence over metadata options here.
 	Options []gocron.JobOption
+	// Lock optionally coordinates callback execution using cache ownership.
+	Lock *LockConfig
 }
 
 // NamespaceTag returns the reserved tag identifying a schedule's owner.
@@ -86,9 +92,23 @@ func (sc *Scheduler) Schedule(crontab string, task func(context.Context) error, 
 			return nil, ErrReservedTag
 		}
 	}
+	if config.Lock != nil {
+		lockConfig := *config.Lock
+		if err := validateLockConfig(lockConfig); err != nil {
+			return nil, fmt.Errorf("schedule lock: %w", err)
+		}
+		if lockConfig.Key == "" {
+			lockConfig.Key = cacheLockKey(config.Namespace, config.Name)
+		}
+		callback := task
+		task = func(ctx context.Context) error { return runCacheLocked(ctx, lockConfig, callback) }
+	}
 	tags := append([]string{NamespaceTag(config.Namespace)}, config.Tags...)
 	options := append([]gocron.JobOption(nil), config.Options...)
 	options = append(options, gocron.WithIdentifier(config.ID), gocron.WithName(config.Name), gocron.WithTags(tags...))
+	if config.Lock != nil {
+		options = append(options, gocron.WithDisabledDistributedJobLocker(true))
+	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	for _, scheduled := range sc.Jobs() {

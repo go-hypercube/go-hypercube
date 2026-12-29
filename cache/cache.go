@@ -11,13 +11,16 @@ import (
 )
 
 // Cache is the minimal, backend-agnostic set of operations a caching
-// layer must support. It covers plain key/value caching only — plugins
+// layer must support. It covers key/value caching and named ownership locks. Plugins
 // that need Redis-specific data structures (hashes, lists, sets, sorted
 // sets) should Resolve a narrower store interface, or the raw client,
 // instead of depending on Cache.
 //
 // Implementations must be safe for concurrent use.
 type Cache interface {
+	// Locker coordinates expiring ownership separately from cached entries.
+	Locker
+
 	// Get returns the value stored at key. It returns ErrNotFound
 	// (checkable via errors.Is) if key does not exist or has expired.
 	Get(ctx context.Context, key string) (string, error)

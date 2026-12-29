@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/go-co-op/gocron/v2"
+	"github.com/go-hypercube/go-hypercube/cache"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/plugin"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
+	memoryqueue "github.com/go-hypercube/hypercube-queue-memory"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -396,4 +398,92 @@ func TestScheduledDispatchReportsQueueFailure(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("missing scheduled dispatch result")
 	}
+}
+
+// lockScopeQueue gates enqueueing while retaining the existing delivery driver.
+type lockScopeQueue struct {
+	// Queue owns message delivery, visibility, and settlement leases.
+	queue.Queue
+	// entered acknowledges a pending enqueue operation.
+	entered chan struct{}
+	// proceed allows one enqueue to complete.
+	proceed chan struct{}
+}
+
+// Push holds the scheduled callback until the test permits enqueue completion.
+func (q *lockScopeQueue) Push(ctx context.Context, messages ...*queue.Message) error {
+	select {
+	case q.entered <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-q.proceed:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return q.Queue.Push(ctx, messages...)
+}
+
+// TestScheduledDispatchCacheLockScope proves locks span enqueueing and release
+// before worker execution, which continues using queue delivery visibility leases.
+func TestScheduledDispatchCacheLockScope(t *testing.T) {
+	a, _ := newMockApp(t, "")
+	backend := memoryqueue.New(memoryqueue.WithPollingTimeout(0))
+	q := &lockScopeQueue{Queue: backend, entered: make(chan struct{}, 2), proceed: make(chan struct{}, 2)}
+	a.queue = q
+	calls := 0
+	require.NoError(t, a.RegisterJob(&workerJob{name: "protected", handle: func(ctx context.Context, scope *job.App, _ []byte) error { calls++; return scope.ExtendVisibility(ctx) }}))
+	sc, err := scheduler.New()
+	require.NoError(t, err)
+	a.scheduler = sc
+	defer func() { require.NoError(t, sc.Shutdown()) }()
+	completed := make(chan error, 4)
+	config := scheduler.JobConfig{Name: "enqueue", Lock: &scheduler.LockConfig{Cache: a.cache, TTL: time.Minute}, Options: []gocron.JobOption{gocron.WithEventListeners(
+		gocron.AfterJobRuns(func(uuid.UUID, string) { completed <- nil }),
+		gocron.AfterJobRunsWithError(func(_ uuid.UUID, _ string, err error) { completed <- err }),
+	)}}
+	require.NoError(t, a.ScheduleDispatch("0 0 1 1 *", "protected", nil, job.DispatchConfig{}, config))
+	require.NoError(t, a.ScheduleDispatch("0 0 1 1 *", "protected", nil, job.DispatchConfig{}, config))
+	sc.Start()
+	jobs := sc.Jobs()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	receive := func(ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	result := func() error {
+		select {
+		case err := <-completed:
+			return err
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return ctx.Err()
+		}
+	}
+	require.NoError(t, jobs[0].RunNow())
+	receive(q.entered)
+	require.NoError(t, jobs[1].RunNow())
+	require.ErrorIs(t, result(), cache.ErrLockHeld)
+	q.proceed <- struct{}{}
+	require.NoError(t, result())
+	// The same occurrence can enqueue again after release: this is overlap exclusion.
+	require.NoError(t, jobs[1].RunNow())
+	receive(q.entered)
+	q.proceed <- struct{}{}
+	require.NoError(t, result())
+	for range 2 {
+		messages, err := backend.Pop(ctx, "default", 1)
+		require.NoError(t, err)
+		require.Len(t, messages, 1)
+		a.processMessage(ctx, messages[0])
+	}
+	require.Equal(t, 2, calls)
+	_, err = backend.Pop(ctx, "default", 1)
+	require.ErrorIs(t, err, queue.ErrEmpty)
 }

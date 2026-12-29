@@ -139,18 +139,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-ratelimiter-memory
+          ref: 23eb9223bcbbe120b3b6301537a5e91c6bd8ca53
           path: hypercube-ratelimiter-memory
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-ratelimiter-sql
+          ref: 9230cafc53d0a433b888f1189fbe4ba36ef1bf8c
           path: hypercube-ratelimiter-sql
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-ratelimiter-redis
+          ref: 2f824bad42cc9e9e10cb5e7566cc870f36adb019
           path: hypercube-ratelimiter-redis
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-ratelimiter-valkey
+          ref: 3f1889126fc6d7b6254ca5068b35c18e8f768739
           path: hypercube-ratelimiter-valkey
       - uses: actions/checkout@v7
         with:
@@ -175,6 +179,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-broadcast-memory
+          ref: cd86b1a9e64d5c3f1fbe5aec479b6c12296c9eea
           path: hypercube-broadcast-memory
       - uses: actions/checkout@v7
         with:
@@ -184,10 +189,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-queue-memory
+          ref: 9e938d15e9b3f9b7aca183ab1cb39d8ed02e1e6c
           path: hypercube-queue-memory
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-cache-memory
+          ref: 1263d6b7f2779040b83a5a8cbbc480cc39816430
           path: hypercube-cache-memory
       - uses: actions/setup-go@v7
         with:
@@ -220,18 +227,14 @@ jobs:
           VALKEY_ADDR: 127.0.0.1:16380
         run: go test -race -count=1 -timeout=5m -v ./...
 
-  storage:
-    name: storage (${{ matrix.driver }})
+  storage-local:
+    name: storage (local)
     needs: approval
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        driver: [local, s3]
     defaults:
       run:
-        working-directory: hypercube-storage-${{ matrix.driver }}
+        working-directory: hypercube-storage-local
     env:
       S3_TEST_ENDPOINT: http://127.0.0.1:19000
       AWS_ACCESS_KEY_ID: HYPERCUBE
@@ -245,20 +248,21 @@ jobs:
           path: go-hypercube
       - uses: actions/checkout@v7
         with:
-          repository: go-hypercube/hypercube-storage-${{ matrix.driver }}
-          path: hypercube-storage-${{ matrix.driver }}
+          repository: go-hypercube/hypercube-storage-local
+          ref: 2299c2f94d9eecb2439190716f040e685ed74098
+          path: hypercube-storage-local
       - uses: actions/setup-go@v7
         with:
-          go-version-file: hypercube-storage-${{ matrix.driver }}/go.mod
+          go-version-file: hypercube-storage-local/go.mod
           cache-dependency-path: |
-            hypercube-storage-${{ matrix.driver }}/go.sum
+            hypercube-storage-local/go.sum
             go-hypercube/go.sum
 
       - name: Test against the checked-out framework
         run: go mod edit -replace=github.com/go-hypercube/go-hypercube=../go-hypercube
 
       - name: Start S3-compatible storage
-        if: matrix.driver == 's3'
+        if: false
         run: |
           docker run -d --name hypercube-ci-s3 \
             -p 127.0.0.1:19000:9000 \
@@ -283,14 +287,84 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: latest
-          working-directory: hypercube-storage-${{ matrix.driver }}
+          working-directory: hypercube-storage-local
 
       - name: Show S3 logs on failure
-        if: failure() && matrix.driver == 's3'
+        if: failure() && false
         run: docker logs hypercube-ci-s3
 
       - name: Stop test-owned storage
-        if: always() && matrix.driver == 's3'
+        if: always() && false
+        run: docker rm -f hypercube-ci-s3 || true
+
+  storage-s3:
+    name: storage (s3)
+    needs: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: hypercube-storage-s3
+    env:
+      S3_TEST_ENDPOINT: http://127.0.0.1:19000
+      AWS_ACCESS_KEY_ID: HYPERCUBE
+      AWS_SECRET_ACCESS_KEY: localtest-secret
+      AWS_SESSION_TOKEN: ""
+      AWS_REGION: us-east-1
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-storage-s3
+          ref: 0b38d2af7e8cebaecbefb49760fb9c550fbb8a73
+          path: hypercube-storage-s3
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-storage-s3/go.mod
+          cache-dependency-path: |
+            hypercube-storage-s3/go.sum
+            go-hypercube/go.sum
+
+      - name: Test against the checked-out framework
+        run: go mod edit -replace=github.com/go-hypercube/go-hypercube=../go-hypercube
+
+      - name: Start S3-compatible storage
+        if: true
+        run: |
+          docker run -d --name hypercube-ci-s3 \
+            -p 127.0.0.1:19000:9000 \
+            --tmpfs /data:uid=10001,gid=10001,mode=0700 \
+            -e RUSTFS_ACCESS_KEY=HYPERCUBE \
+            -e RUSTFS_SECRET_KEY=localtest-secret \
+            -e RUSTFS_ADDRESS=:9000 \
+            rustfs/rustfs:latest /data
+          for attempt in {1..60}; do
+            if curl --fail --silent --max-time 3 "$S3_TEST_ENDPOINT/health/ready"; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs hypercube-ci-s3
+          exit 1
+
+      - name: Run storage tests with race
+        run: go test -race -count=1 -timeout=5m -v ./...
+
+      - name: Lint storage driver
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+          working-directory: hypercube-storage-s3
+
+      - name: Show S3 logs on failure
+        if: failure() && true
+        run: docker logs hypercube-ci-s3
+
+      - name: Stop test-owned storage
+        if: always() && true
         run: docker rm -f hypercube-ci-s3 || true
 
   openapi:
@@ -320,6 +394,170 @@ jobs:
       - name: Test typed contracts against this framework revision
         run: go test -race -count=1 -timeout=5m -v ./...
 
+  cache-memory:
+    name: cache memory integration
+    needs: approval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hypercube-cache-memory
+
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-cache-memory
+          ref: 1263d6b7f2779040b83a5a8cbbc480cc39816430
+          path: hypercube-cache-memory
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-cache-memory/go.mod
+          cache-dependency-path: hypercube-cache-memory/go.sum
+      - name: Select current framework API
+        run: |
+          go mod edit -replace github.com/go-hypercube/go-hypercube=../go-hypercube
+          go mod tidy
+      - name: Run cache driver tests with race
+        run: go test -race -count=1 -timeout=5m -v ./...
+
+  cache-redis:
+    name: cache redis integration
+    needs: approval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hypercube-cache-redis
+
+    services:
+      redis:
+        image: redis:8
+        ports:
+          - 16379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-cache-redis
+          ref: 8c1a513492c4996c74e8f1dfa0432867dbda2782
+          path: hypercube-cache-redis
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-cache-redis/go.mod
+          cache-dependency-path: hypercube-cache-redis/go.sum
+      - name: Select current framework API
+        run: |
+          go mod edit -replace github.com/go-hypercube/go-hypercube=../go-hypercube
+          go mod tidy
+      - name: Run cache driver tests with race
+        env:
+          REDIS_ADDR: 127.0.0.1:16379
+        run: go test -race -count=1 -timeout=5m -v ./...
+
+  cache-valkey:
+    name: cache valkey integration
+    needs: approval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hypercube-cache-valkey
+
+    services:
+      valkey:
+        image: valkey/valkey:9.2
+        ports:
+          - 16380:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-cache-valkey
+          ref: f9955d50deb0fec11003eea003ba2c6d71c26408
+          path: hypercube-cache-valkey
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-cache-valkey/go.mod
+          cache-dependency-path: hypercube-cache-valkey/go.sum
+      - name: Select current framework API
+        run: |
+          go mod edit -replace github.com/go-hypercube/go-hypercube=../go-hypercube
+          go mod tidy
+      - name: Run cache driver tests with race
+        env:
+          VALKEY_ADDR: 127.0.0.1:16380
+        run: go test -race -count=1 -timeout=5m -v ./...
+
+  cache-sql:
+    name: cache sql integration
+    needs: approval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hypercube-cache-sql
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: hypercube_test
+          POSTGRES_USER: hypercube
+          POSTGRES_PASSWORD: localtest
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U hypercube -d hypercube_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: hypercube_test
+          MYSQL_USER: hypercube
+          MYSQL_PASSWORD: localtest
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+        ports:
+          - 13306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uhypercube -plocaltest"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-cache-sql
+          ref: 6defac0142b0ca6ca5f1c404e123fa8036ec2f43
+          path: hypercube-cache-sql
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-cache-sql/go.mod
+          cache-dependency-path: hypercube-cache-sql/go.sum
+      - name: Select current framework API
+        run: |
+          go mod edit -replace github.com/go-hypercube/go-hypercube=../go-hypercube
+          go mod tidy
+      - name: Run cache driver tests with race
+        env:
+          POSTGRES_DSN: postgres://hypercube:localtest@127.0.0.1:15432/hypercube_test?sslmode=disable
+          MYSQL_DSN: hypercube:localtest@tcp(127.0.0.1:13306)/hypercube_test?parseTime=true&loc=UTC
+        run: go test -race -count=1 -timeout=5m -v ./...
+
   lint:
     name: lint
     needs: approval
@@ -345,7 +583,7 @@ jobs:
     name: CI
     # A rejected approval or skipped test job must not satisfy merge protection.
     if: ${{ always() }}
-    needs: [approval, test, auth, storage, openapi, lint]
+    needs: [approval, test, auth, storage-local, storage-s3, openapi, cache-memory, cache-redis, cache-valkey, cache-sql, lint]
     runs-on: ubuntu-latest
     defaults:
       run:
