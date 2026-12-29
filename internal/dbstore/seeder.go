@@ -21,10 +21,12 @@ func (s Store) EnsureSeedersTable(ctx context.Context) error {
 		runType = "TIMESTAMPTZ"
 	}
 	history := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS hypercube_seeders (
+ id %s,
 		namespace %s NOT NULL, name %s NOT NULL,
-		run_at %s NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (namespace, name))`, keyType, keyType, runType)
+		run_at %s NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (namespace, name))`, generatedPrimaryKey(s.Dialect), keyType, keyType, runType)
 	claims := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS hypercube_seeder_claims (
-		namespace %s NOT NULL, name %s NOT NULL, token VARCHAR(36) NOT NULL, PRIMARY KEY (namespace, name))`, keyType, keyType)
+ id %s,
+		namespace %s NOT NULL, name %s NOT NULL, token VARCHAR(36) NOT NULL, UNIQUE (namespace, name))`, generatedPrimaryKey(s.Dialect), keyType, keyType)
 	if s.Dialect == database.Postgres {
 		// Serialize first-use catalog changes across connections. The advisory
 		// lock ends with this statement, before any seeder callback.
@@ -157,21 +159,14 @@ func (s Store) ReplaceSeederRunRecord(ctx context.Context, namespace, name strin
 	if err := s.ValidateSeederKey(namespace, name); err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin seeder record replacement: %w", err)
+	query := fmt.Sprintf("INSERT INTO %s (namespace, name) VALUES (%s, %s)", seedersTable, s.Dialect.Placeholder(1), s.Dialect.Placeholder(2))
+	if s.Dialect == database.MySQL {
+		query += " ON DUPLICATE KEY UPDATE run_at=CURRENT_TIMESTAMP"
+	} else {
+		query += " ON CONFLICT (namespace, name) DO UPDATE SET run_at=CURRENT_TIMESTAMP"
 	}
-	defer func() { _ = tx.Rollback() }()
-	query := fmt.Sprintf("DELETE FROM %s WHERE namespace = %s AND name = %s", seedersTable, s.Dialect.Placeholder(1), s.Dialect.Placeholder(2))
-	if _, err := tx.ExecContext(ctx, query, namespace, name); err != nil {
-		return fmt.Errorf("delete old seeder record: %w", err)
-	}
-	query = fmt.Sprintf("INSERT INTO %s (namespace, name) VALUES (%s, %s)", seedersTable, s.Dialect.Placeholder(1), s.Dialect.Placeholder(2))
-	if _, err := tx.ExecContext(ctx, query, namespace, name); err != nil {
-		return fmt.Errorf("insert seeder record: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit seeder record: %w", err)
+	if _, err := s.DB.ExecContext(ctx, query, namespace, name); err != nil {
+		return fmt.Errorf("replace seeder record: %w", err)
 	}
 	return nil
 }

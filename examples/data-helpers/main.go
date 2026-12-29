@@ -52,7 +52,7 @@ func run(ctx context.Context, driver, dsn string, dialect database.Dialect) (err
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("ping example database: %w", err)
 	}
-	if err := createUsersTable(ctx, db); err != nil {
+	if err := createUsersTable(ctx, db, dialect); err != nil {
 		return err
 	}
 	defer func() {

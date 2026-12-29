@@ -91,7 +91,7 @@ func TestEnsureMigrationsTable(t *testing.T) {
 }
 
 func expectPostgresMigrationTable(mock sqlmock.Sqlmock) {
-	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations \( namespace TEXT NOT NULL, name TEXT NOT NULL,`).
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations \( id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, namespace TEXT NOT NULL, name TEXT NOT NULL,`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 }
 
@@ -104,7 +104,7 @@ func TestPostgresMigrationKeys(t *testing.T) {
 
 func TestMySQLMigrationKeys(t *testing.T) {
 	app, mock := newMockApp(t, "mysql")
-	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations \( namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL,`).
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_migrations \( id BIGINT AUTO_INCREMENT PRIMARY KEY, namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL,`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	require.NoError(t, app.ensureMigrationsTable(t.Context()))
 	require.NoError(t, mock.ExpectationsWereMet())

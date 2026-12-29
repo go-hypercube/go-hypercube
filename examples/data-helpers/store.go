@@ -38,9 +38,16 @@ type userResource struct {
 }
 
 // createUsersTable creates only a new example table; existing tables are rejected.
-func createUsersTable(ctx context.Context, db database.DBTX) error {
+func createUsersTable(ctx context.Context, db database.DBTX, dialect database.Dialect) error {
+	identity := "INTEGER PRIMARY KEY AUTOINCREMENT"
+	if dialect == database.Postgres {
+		identity = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+	}
+	if dialect == database.MySQL {
+		identity = "BIGINT AUTO_INCREMENT PRIMARY KEY"
+	}
 	_, err := db.ExecContext(ctx, `CREATE TABLE data_helper_users (
- id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL, sort_rank BIGINT NOT NULL,
+ id `+identity+`, tenant_id BIGINT NOT NULL, sort_rank BIGINT NOT NULL,
  name VARCHAR(100) NOT NULL, password_hash VARCHAR(200) NOT NULL)`)
 	if err != nil {
 		return fmt.Errorf("create example table: %w", err)
@@ -62,8 +69,8 @@ func insertUser(ctx context.Context, db database.DBTX, dialect database.Dialect,
 	if err := dialect.Validate(); err != nil {
 		return err
 	}
-	query := "INSERT INTO data_helper_users (id, tenant_id, sort_rank, name, password_hash) VALUES (" + dialect.Placeholder(1) + ", " + dialect.Placeholder(2) + ", " + dialect.Placeholder(3) + ", " + dialect.Placeholder(4) + ", " + dialect.Placeholder(5) + ")"
-	_, err := db.ExecContext(ctx, query, u.ID, tenant, u.Rank, u.Name, u.PasswordHash)
+	query := "INSERT INTO data_helper_users (tenant_id, sort_rank, name, password_hash) VALUES (" + dialect.Placeholder(1) + ", " + dialect.Placeholder(2) + ", " + dialect.Placeholder(3) + ", " + dialect.Placeholder(4) + ")"
+	_, err := db.ExecContext(ctx, query, tenant, u.Rank, u.Name, u.PasswordHash)
 	if err != nil {
 		return fmt.Errorf("insert example user: %w", err)
 	}

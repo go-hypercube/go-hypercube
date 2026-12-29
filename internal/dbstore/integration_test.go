@@ -27,6 +27,7 @@ func TestSQLiteMigrationTransactions(t *testing.T) {
 	s := sqliteStore(t)
 	ctx := t.Context()
 	require.NoError(t, s.EnsureMigrationsTable(ctx))
+	assertNumericPrimaryKeys(t, s.DB, s.Dialect, "hypercube_migrations")
 	require.NoError(t, s.ApplyMigration(ctx, "owner", "001", []string{"CREATE TABLE users(id INTEGER)"}))
 	applied, err := s.IsMigrationApplied(ctx, "owner", "001")
 	require.NoError(t, err)
@@ -73,7 +74,10 @@ func TestSQLiteSeederReplacementPreservesPreviousSuccess(t *testing.T) {
 	s := sqliteStore(t)
 	ctx := t.Context()
 	require.NoError(t, s.EnsureSeedersTable(ctx))
+	assertNumericPrimaryKeys(t, s.DB, s.Dialect, "hypercube_seeders", "hypercube_seeder_claims")
 	require.NoError(t, s.RecordSeederRun(ctx, "owner", "seed"))
+	var rowID int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT id FROM hypercube_seeders WHERE namespace='owner' AND name='seed'").Scan(&rowID))
 	before, err := s.SeederRunTimes(ctx, "owner")
 	require.NoError(t, err)
 	_, err = s.DB.ExecContext(ctx, "CREATE TRIGGER block_seed_insert BEFORE INSERT ON hypercube_seeders BEGIN SELECT RAISE(ABORT, 'blocked'); END")
@@ -88,4 +92,7 @@ func TestSQLiteSeederReplacementPreservesPreviousSuccess(t *testing.T) {
 	ran, err := s.HasSeederRunRecord(ctx, "owner", "seed")
 	require.NoError(t, err)
 	require.True(t, ran)
+	var retainedID int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, "SELECT id FROM hypercube_seeders WHERE namespace='owner' AND name='seed'").Scan(&retainedID))
+	require.Equal(t, rowID, retainedID)
 }

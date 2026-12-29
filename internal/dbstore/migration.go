@@ -25,11 +25,12 @@ func (s Store) EnsureMigrationsTable(ctx context.Context) error {
 	keyType := s.historyKeyType()
 	_, err := s.DB.ExecContext(ctx, fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS %s (
+ id %s,
 			namespace %s NOT NULL,
 			name      %s NOT NULL,
 			applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			PRIMARY KEY (namespace, name)
-		)`, migrationsTable, keyType, keyType))
+			UNIQUE (namespace, name)
+		)`, migrationsTable, generatedPrimaryKey(s.Dialect), keyType, keyType))
 	return err
 }
 

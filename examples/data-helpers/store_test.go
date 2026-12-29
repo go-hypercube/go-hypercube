@@ -41,7 +41,7 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.PingContext(ctx))
-	require.NoError(t, createUsersTable(ctx, db)) // Existing table must fail, never be dropped.
+	require.NoError(t, createUsersTable(ctx, db, dialect)) // Existing table must fail, never be dropped.
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
@@ -90,9 +90,9 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 					require.NotEmpty(t, page.NextCursor)
 					after = page.NextCursor
 				}
-				want := []int64{1, 2, 3, 4, 9007199254740993}
+				want := []int64{1, 2, 3, 4, 5}
 				if descending {
-					want = []int64{9007199254740993, 4, 3, 2, 1}
+					want = []int64{5, 4, 3, 2, 1}
 				}
 				require.Equal(t, want, ids)
 			})
@@ -113,7 +113,9 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	for _, u := range next.Items {
 		ids = append(ids, u.ID)
 	}
-	require.Equal(t, []int64{3, 11, 4, 9007199254740993}, ids)
+	var insertedID int64
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT id FROM data_helper_users WHERE name='After boundary'").Scan(&insertedID))
+	require.Equal(t, []int64{3, insertedID, 4, 5}, ids)
 	require.False(t, next.HasMore)
 	terminal := position{Rank: 9007199254740994, ID: 9007199254740994}
 	empty, err := fetchUsers(ctx, db, dialect, &terminal, 2)
