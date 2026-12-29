@@ -29,7 +29,7 @@ func (s *Server) renderDefaultError(c *Context, err error) {
 			if encodeErr == nil {
 				c.session.Flash("errors", string(encoded))
 				if writeErr := c.Redirect(http.StatusSeeOther, safeBack(c.Request)); writeErr != nil {
-					c.Logger().Error("write redirect", "error", writeErr)
+					c.Logger().ErrorContext(c.Request.Context(), "write redirect", "error", writeErr)
 				}
 				return
 			}
@@ -47,7 +47,7 @@ func (s *Server) renderDefaultError(c *Context, err error) {
 	c.Response.Header().Set("Content-Language", locale.String())
 	addLanguageVary(c.Response.Header())
 	if err != nil {
-		c.Logger().Error("translate HTTP error", "error", err)
+		c.Logger().ErrorContext(c.Request.Context(), "translate HTTP error", "error", err)
 		status, message, fields, locale = http.StatusInternalServerError, "Internal Server Error", nil, language.English
 		c.Response.Header().Set("Content-Language", "en")
 	}
@@ -63,7 +63,7 @@ func (s *Server) renderDefaultError(c *Context, err error) {
 		writeErr = c.HTML(status, `<!doctype html><html lang="`+locale.String()+`" dir="`+i18n.Direction(locale)+`"><head><title>`+text+`</title></head><body><h1>`+text+`</h1></body></html>`)
 	}
 	if writeErr != nil {
-		c.Logger().Error("write HTTP error", "error", writeErr)
+		c.Logger().ErrorContext(c.Request.Context(), "write HTTP error", "error", writeErr)
 		if c.writer.status.Load() == 0 {
 			fallback, translationErr := c.T(i18n.Message{ID: "web.internal_server_error"})
 			c.Response.Header().Set("Content-Language", c.Locale().String())
@@ -73,7 +73,7 @@ func (s *Server) renderDefaultError(c *Context, err error) {
 			}
 			c.Response.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			if fallbackErr := c.Text(http.StatusInternalServerError, fallback); fallbackErr != nil {
-				c.Logger().Error("write fallback HTTP error", "error", fallbackErr)
+				c.Logger().ErrorContext(c.Request.Context(), "write fallback HTTP error", "error", fallbackErr)
 			}
 		}
 	}

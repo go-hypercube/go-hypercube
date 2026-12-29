@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/netip"
 
+	"github.com/go-hypercube/go-hypercube/event"
+
 	"github.com/go-hypercube/go-hypercube/web/internal/requeststate"
 )
 
@@ -69,3 +71,6 @@ func (c *Context) trackNativeUploads(r *http.Request) {
 		})
 	}
 }
+
+// Events returns the host event client for explicit request diagnostics.
+func (c *Context) Events() *event.Client { return c.server.application.Events() }

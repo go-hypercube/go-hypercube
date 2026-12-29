@@ -123,6 +123,7 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	action := observation.Begin(ctx, app.eventClient(namespace), "dispatch", func(op event.Operation) any {
 		return job.DispatchEvent{Operation: op, Namespace: namespace, JobName: jobName, QueueName: queueName, MessageID: messageID}
 	})
+	ctx = action.Context(ctx)
 	sensitive := false
 	submitted := false
 	defer func() {

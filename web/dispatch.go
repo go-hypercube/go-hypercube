@@ -5,10 +5,13 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/i18n"
+	"github.com/go-hypercube/go-hypercube/internal/preview"
 
 	"github.com/go-hypercube/go-hypercube/web/internal/requeststate"
 	"github.com/gorilla/csrf"
@@ -36,8 +39,24 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 		return early(c)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, observed := s.observationContext(r)
 		started := time.Now()
+		a := event.ActivityFrom(r.Context())
+		snapshot := RequestEvent{Operation: event.Operation{ID: a.ID, Action: "request", Status: event.Started}, Method: r.Method, Path: r.URL.Path}
+		_ = s.application.Events().Publish(r.Context(), snapshot)
 		rw := &responseWriter{ResponseWriter: w}
+		var requestBody, responseBody *preview.Buffer
+		if s.observationOptions.Bodies && !event.Suppressed(r.Context()) {
+			requestBody = &preview.Buffer{}
+			responseBody = &preview.Buffer{}
+			rw.capture = responseBody
+			if r.Body != nil {
+				r.Body = &preview.Body{ReadCloser: r.Body, Buffer: requestBody}
+			}
+		}
+		if s.observationOptions.Headers {
+			snapshot.RequestHeaders = previewHeaders(r.Header, &snapshot.Truncated)
+		}
 		lifetime, ok := r.Context().Value(requestLifetimeKey{}).(*requestLifetime)
 		if !ok {
 			lifetime = &requestLifetime{active: 1}
@@ -57,11 +76,41 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 		c.beforeRouting = true
 		c.trackUploads()
 		defer func() {
+			panicValue := recover()
 			status := rw.status.Load()
-			if status == 0 {
+			if status == 0 && panicValue == nil {
 				status = http.StatusOK
 			}
-			c.Logger().Info("HTTP request", "method", r.Method, "path", r.URL.Path, "status", status, "duration", time.Since(started))
+			snapshot.Route, snapshot.Error, snapshot.Stack = observed.snapshot()
+			if panicValue != nil {
+				snapshot.Error = "HTTP request aborted"
+				snapshot.Stack = string(debug.Stack())
+			}
+			snapshot.RequestID = state.ID()
+			snapshot.Status = int(status)
+			snapshot.Operation.Status = event.Completed
+			if status >= 500 || snapshot.Error != "" {
+				snapshot.Operation.Status = event.Failed
+			}
+			snapshot.Duration = time.Since(started)
+			if s.observationOptions.Headers {
+				snapshot.ResponseHeaders = previewHeaders(rw.Header(), &snapshot.Truncated)
+			}
+			if requestBody != nil {
+				v, cut := requestBody.Text(r.Header.Get("Content-Type"))
+				snapshot.RequestBody = v
+				snapshot.Truncated = snapshot.Truncated || cut
+			}
+			if responseBody != nil {
+				v, cut := responseBody.Text(rw.Header().Get("Content-Type"))
+				snapshot.ResponseBody = v
+				snapshot.Truncated = snapshot.Truncated || cut
+			}
+			_ = s.application.Events().Publish(r.Context(), snapshot)
+			c.Logger().InfoContext(c.Request.Context(), "HTTP request", "method", r.Method, "path", r.URL.Path, "status", status, "duration", time.Since(started))
+			if panicValue != nil {
+				panic(panicValue)
+			}
 		}()
 		if err := invoke(localized, c); err != nil {
 			s.render(c, err)
@@ -95,6 +144,9 @@ func (s *Server) routeRequests(mux *http.ServeMux, patterns map[string]*Route) h
 			}
 		}
 		generated, pattern := mux.Handler(r)
+		if route := patterns[pattern]; route != nil {
+			requestRoute(r.Context(), route.path)
+		}
 		if pattern == "" {
 			// ServeMux also generates path-cleaning redirects without a pattern.
 			rec := httptest.NewRecorder()

@@ -134,6 +134,7 @@ func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder
 	action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any {
 		return seeder.Event{Operation: op, Namespace: namespace, Name: s.Name(), Force: force}
 	})
+	ctx = action.Context(ctx)
 	defer action.End(ctx, &err)
 	if err := app.executionError(); err != nil {
 		return err

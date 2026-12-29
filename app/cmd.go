@@ -69,6 +69,7 @@ func (app *App) registerCommandForNamespace(namespace string, cmds ...cmd.Comman
 // Optional args are copied into the command scope and exposed through cmd.App.Args.
 func (app *App) RunCommand(ctx context.Context, namespace, cmdName string, args ...string) (result any, err error) {
 	action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any { return cmd.Event{Operation: op, Namespace: namespace, Name: cmdName} })
+	ctx = action.Context(ctx)
 	defer action.End(ctx, &err)
 	if err := app.executionError(); err != nil {
 		return nil, err

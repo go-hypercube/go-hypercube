@@ -18,6 +18,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/i18n"
 
 	"github.com/go-hypercube/go-hypercube/app"
+	"github.com/go-hypercube/go-hypercube/internal/preview"
 	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/go-playground/validator/v10"
 	"github.com/gorilla/csrf"
@@ -33,6 +34,10 @@ type Server struct {
 	config      Options
 	mu          sync.Mutex
 	started     bool
+	// observationOptions controls opt-in bounded request content capture.
+	observationOptions RequestObservationOptions
+	// observationExclusions suppresses inspector infrastructure routes.
+	observationExclusions []string
 	// beforeRouting runs outside route matching and browser session middleware.
 	beforeRouting []Middleware
 	// afterRoutes validates frozen routes before publishing the handler.
@@ -304,7 +309,8 @@ func invoke(h Handler, c *Context) (err error) {
 			if p == http.ErrAbortHandler {
 				panic(p)
 			}
-			c.Logger().Error("HTTP handler panicked", "panic", p, "stack", string(debug.Stack()))
+			requestFailure(c.Request.Context(), "HTTP handler panicked", string(debug.Stack()))
+			c.Logger().ErrorContext(c.Request.Context(), "HTTP handler panicked", "panic", p, "stack", string(debug.Stack()))
 			err = errors.New("HTTP handler panicked")
 		}
 	}()
@@ -327,10 +333,11 @@ func (s *Server) isAPI(r *http.Request) bool {
 // API errors use JSON. The default renderer hides unexpected error details behind
 // a generic 500 message.
 func (s *Server) render(c *Context, err error) {
+	requestFailure(c.Request.Context(), err.Error(), "")
 	if c.beforeRouting {
 		c.api = s.isAPI(c.Request)
 	}
-	c.Logger().Error("HTTP request error", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
+	c.Logger().ErrorContext(c.Request.Context(), "HTTP request error", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
 	if c.writer.status.Load() != 0 {
 		return
 	}
@@ -387,6 +394,8 @@ func safeBack(r *http.Request) string {
 type responseWriter struct {
 	// ResponseWriter retains the current response wrappers.
 	http.ResponseWriter
+	// capture copies only bytes written when body previews are explicitly enabled.
+	capture *preview.Buffer
 	// status is atomic so native callbacks can snapshot commitment safely.
 	status atomic.Int32
 }
@@ -411,7 +420,11 @@ func (w *responseWriter) Write(b []byte) (int, error) {
 	if w.status.Load() == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	return w.ResponseWriter.Write(b)
+	n, err := w.ResponseWriter.Write(b)
+	if w.capture != nil && n > 0 {
+		w.capture.Add(b[:n])
+	}
+	return n, err
 }
 
 // FlushError records an implicit 200 status if needed, then flushes through

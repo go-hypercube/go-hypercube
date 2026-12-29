@@ -23,6 +23,8 @@ type Operation struct {
 	Status Status
 	// Duration measures execution until this notification; zero for a start.
 	Duration time.Duration
+	// Stack is available panic stack information, requiring redaction before retention.
+	Stack string
 	// Error is a detached failure description, empty for successful operations.
 	Error string
 }

@@ -388,3 +388,10 @@ recreate that disposable database and reapply migrations and seeders. Back up an
 needed data first. Startup does not automatically erase or convert existing data.
 Generated IDs increase for successful sequential inserts, but need not be gapless
 or reflect transaction commit order. Upserts retain the existing numeric identity.
+
+### Developer workbench
+
+The opt-in [`inspect`](inspect) package provides an embedded, authorized dashboard,
+read-only JSON API, correlated request/job timelines, dependency watchers, redaction,
+and bounded memory or SQL history. See its [setup guide](inspect/README.md) and
+[runnable example](examples/inspect). Collection and previews require explicit setup.

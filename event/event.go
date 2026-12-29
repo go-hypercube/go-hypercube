@@ -48,6 +48,10 @@ type Envelope struct {
 	Source string
 	// Time is when the publication was admitted, in UTC.
 	Time time.Time
+	// Activity carries detached execution correlation.
+	Activity Activity
+	// Suppressed prevents inspectors from collecting their own work.
+	Suppressed bool
 	// Data is the original concrete payload, without serialization or copying.
 	Data any
 }
@@ -62,6 +66,8 @@ type Bus struct {
 	listeners map[*Subscription]struct{}
 	// closedOwners prevents new subscriptions during resource cleanup.
 	closedOwners map[string]bool
+	// total retains aggregate counters without retaining closed subscriptions.
+	total Statistics
 	// closed rejects all publication and subscription after global shutdown begins.
 	closed bool
 }
@@ -131,14 +137,16 @@ func (b *Bus) publishLocked(ctx context.Context, source string, payload any) {
 			continue
 		}
 		if !prepared {
-			delivery = notification{ctx: context.WithoutCancel(ctx), envelope: Envelope{Source: source, Time: time.Now().UTC(), Data: payload}}
+			delivery = notification{ctx: context.WithoutCancel(ctx), envelope: Envelope{Source: source, Time: time.Now().UTC(), Activity: ActivityFrom(ctx), Suppressed: Suppressed(ctx), Data: payload}}
 			prepared = true
 		}
 		select {
 		case s.pending <- delivery:
 			s.stats.Accepted++
+			b.total.Accepted++
 		default:
 			s.stats.Dropped++
+			b.total.Dropped++
 		}
 	}
 }
