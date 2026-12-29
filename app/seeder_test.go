@@ -77,16 +77,16 @@ func TestEnsureSeedersTable(t *testing.T) {
 func TestEnsureSeedersTableDialects(t *testing.T) {
 	t.Run("postgres uses text keys and timestamps with time zone", func(t *testing.T) {
 		app, mock := newMockApp(t, "postgres")
-		mock.ExpectExec(`DO \$setup\$ BEGIN PERFORM pg_advisory_xact_lock\(hashtext\('hypercube_seeders.schema'\)\); CREATE TABLE IF NOT EXISTS hypercube_seeders \( namespace TEXT NOT NULL, name TEXT NOT NULL, run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY \(namespace, name\)\); CREATE TABLE IF NOT EXISTS hypercube_seeder_claims \( namespace TEXT NOT NULL, name TEXT NOT NULL, token VARCHAR\(36\) NOT NULL, PRIMARY KEY \(namespace, name\)\); END \$setup\$`).
+		mock.ExpectExec(`DO \$setup\$ BEGIN PERFORM pg_advisory_xact_lock\(hashtext\('hypercube_seeders.schema'\)\); CREATE TABLE IF NOT EXISTS hypercube_seeders \( id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, namespace TEXT NOT NULL, name TEXT NOT NULL, run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE \(namespace, name\)\); CREATE TABLE IF NOT EXISTS hypercube_seeder_claims \( id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, namespace TEXT NOT NULL, name TEXT NOT NULL, token VARCHAR\(36\) NOT NULL, UNIQUE \(namespace, name\)\); END \$setup\$`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		require.NoError(t, app.ensureSeedersTable(t.Context()))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	t.Run("mysql uses binary keys", func(t *testing.T) {
 		app, mock := newMockApp(t, "mysql")
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders \( namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL`).
+		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeders \( id BIGINT AUTO_INCREMENT PRIMARY KEY, namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeder_claims \( namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL`).
+		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS hypercube_seeder_claims \( id BIGINT AUTO_INCREMENT PRIMARY KEY, namespace VARBINARY\(764\) NOT NULL, name VARBINARY\(764\) NOT NULL`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		require.NoError(t, app.ensureSeedersTable(t.Context()))
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -273,21 +273,17 @@ func TestRunSeeder(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("already run, forced: hasSeederRunRecord not even checked, runs again, clears then re-records", func(t *testing.T) {
+	t.Run("already run, forced: hasSeederRunRecord not even checked, runs again, updates the completion record", func(t *testing.T) {
 		app, mock := newMockApp(t, "")
 		s := &trackingFakeSeeder{name: "0001"}
 		require.NoError(t, app.registerSeederForNamespace("auth", s))
 
 		expectSQLiteSeederClaim(mock, "auth", "0001")
 		// no SELECT EXISTS: force skips the hasSeederRunRecord check entirely
-		mock.ExpectBegin()
 
-		mock.ExpectExec(`DELETE FROM hypercube_seeders`).WithArgs("auth", "0001").
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("auth", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
 
-		mock.ExpectCommit()
 		expectSeederRelease(mock, "auth", "0001")
 
 		err := app.RunSeeder(t.Context(), "auth", "0001", true)
@@ -416,14 +412,10 @@ func TestRunSeedersForNamespace(t *testing.T) {
 
 		expectSQLiteSeederClaim(mock, "auth", "0001")
 		// no SELECT EXISTS under force
-		mock.ExpectBegin()
 
-		mock.ExpectExec(`DELETE FROM hypercube_seeders`).WithArgs("auth", "0001").
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("auth", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
 
-		mock.ExpectCommit()
 		expectSeederRelease(mock, "auth", "0001")
 
 		err := app.RunSeedersForNamespace(t.Context(), "auth", true)
@@ -523,14 +515,10 @@ func TestSeedAll(t *testing.T) {
 
 		expectSQLiteSeederClaim(mock, "pluginA", "0001")
 		// no SELECT EXISTS: forced
-		mock.ExpectBegin()
 
-		mock.ExpectExec(`DELETE FROM hypercube_seeders`).WithArgs("pluginA", "0001").
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO hypercube_seeders`).WithArgs("pluginA", "0001").
 			WillReturnResult(sqlmock.NewResult(1, 1))
 
-		mock.ExpectCommit()
 		expectSeederRelease(mock, "pluginA", "0001")
 
 		err := app.SeedAll(t.Context(), true)

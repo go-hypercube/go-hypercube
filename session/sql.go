@@ -52,7 +52,7 @@ func (s *SQLStore) EnsureSchema(ctx context.Context) error {
 	if s.Dialect == database.MySQL {
 		index = ", INDEX hypercube_sessions_expiry (expires_at)"
 	}
-	query := fmt.Sprintf("CREATE TABLE IF NOT EXISTS hypercube_sessions (session_key %s PRIMARY KEY, data %s NOT NULL, expires_at %s NOT NULL%s)", keyType, dataType, sqltime.Type(s.Dialect), index)
+	query := fmt.Sprintf("CREATE TABLE IF NOT EXISTS hypercube_sessions (id %s, session_key %s NOT NULL UNIQUE, data %s NOT NULL, expires_at %s NOT NULL%s)", generatedPrimaryKey(s.Dialect), keyType, dataType, sqltime.Type(s.Dialect), index)
 	if s.Dialect == database.MySQL {
 		query += " ENGINE=InnoDB"
 	}

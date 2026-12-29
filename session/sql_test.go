@@ -70,6 +70,7 @@ func TestSQLIntegration(t *testing.T) {
 			store, err := NewSQLStore(db, tc.dialect)
 			require.NoError(t, err)
 			require.NoError(t, store.EnsureSchema(ctx))
+			assertNumericPrimaryKeys(t, db, tc.dialect, "hypercube_sessions")
 			require.NoError(t, store.EnsureSchema(ctx))
 			t.Run("storage", func(t *testing.T) { exerciseSQLSessionStore(t, store) })
 			key, err := (RandomTokens{}).Generate(ctx, time.Time{})
@@ -103,6 +104,7 @@ func TestSQLSQLite(t *testing.T) {
 	store, err := NewSQLStore(db, database.SQLite)
 	require.NoError(t, err)
 	require.NoError(t, store.EnsureSchema(t.Context()))
+	assertNumericPrimaryKeys(t, db, database.SQLite, "hypercube_sessions")
 	require.NoError(t, store.EnsureSchema(t.Context()))
 	exerciseSQLSessionStore(t, store)
 	// SQLite must reject malformed JSON instead of storing an unreadable session.

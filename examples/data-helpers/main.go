@@ -52,7 +52,7 @@ func run(ctx context.Context, driver, dsn string, dialect database.Dialect) (err
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("ping example database: %w", err)
 	}
-	if err := createUsersTable(ctx, db); err != nil {
+	if err := createUsersTable(ctx, db, dialect); err != nil {
 		return err
 	}
 	defer func() {
@@ -66,7 +66,7 @@ func run(ctx context.Context, driver, dsn string, dialect database.Dialect) (err
 	}
 	if err := database.WithTx(ctx, db, nil, func(ctx context.Context, tx database.DBTX) error {
 		for _, u := range []user{{1, 1, "Ada", "example-private-hash"}, {2, 1, "Grace", "example-private-hash"}, {3, 2, "Ken", "example-private-hash"}} {
-			if err := insertUser(ctx, tx, dialect, 7, u); err != nil {
+			if err := insertUser(ctx, tx, dialect, 7, &u); err != nil {
 				return err
 			}
 		}

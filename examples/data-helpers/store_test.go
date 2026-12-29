@@ -41,7 +41,7 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.PingContext(ctx))
-	require.NoError(t, createUsersTable(ctx, db)) // Existing table must fail, never be dropped.
+	require.NoError(t, createUsersTable(ctx, db, dialect)) // Existing table must fail, never be dropped.
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
@@ -52,7 +52,7 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	fixtures := []user{{1, 1, "Ada", "PRIVATE_HASH"}, {2, 1, "Grace", "PRIVATE_HASH"}, {3, 1, "Linus", "PRIVATE_HASH"}, {4, 2, "Ken", "PRIVATE_HASH"}, {9007199254740993, 9007199254740993, "Large", "PRIVATE_HASH"}}
 	require.NoError(t, database.WithTx(ctx, db, nil, func(ctx context.Context, tx database.DBTX) error {
 		for _, u := range fixtures {
-			if err := insertUser(ctx, tx, dialect, 7, u); err != nil {
+			if err := insertUser(ctx, tx, dialect, 7, &u); err != nil {
 				return err
 			}
 		}
@@ -60,12 +60,12 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	}))
 	failure := errors.New("rollback requested")
 	require.ErrorIs(t, database.WithTx(ctx, db, nil, func(ctx context.Context, tx database.DBTX) error {
-		if err := insertUser(ctx, tx, dialect, 7, user{99, 1, "Rollback", "SECRET"}); err != nil {
+		if err := insertUser(ctx, tx, dialect, 7, &user{99, 1, "Rollback", "SECRET"}); err != nil {
 			return err
 		}
 		return failure
 	}), failure)
-	require.NoError(t, insertUser(ctx, db, dialect, 8, user{88, 9007199254740994, "Other tenant", "SECRET"}))
+	require.NoError(t, insertUser(ctx, db, dialect, 8, &user{88, 9007199254740994, "Other tenant", "SECRET"}))
 	require.NoError(t, db.PingContext(ctx))
 	for _, descending := range []bool{false, true} {
 		for _, size := range []int{1, 2, 100} {
@@ -90,9 +90,9 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 					require.NotEmpty(t, page.NextCursor)
 					after = page.NextCursor
 				}
-				want := []int64{1, 2, 3, 4, 9007199254740993}
+				want := []int64{1, 2, 3, 4, 5}
 				if descending {
-					want = []int64{9007199254740993, 4, 3, 2, 1}
+					want = []int64{5, 4, 3, 2, 1}
 				}
 				require.Equal(t, want, ids)
 			})
@@ -105,15 +105,17 @@ func testDataHelpers(t *testing.T, driver, dsn string, dialect database.Dialect)
 	require.Equal(t, int64(2), first.Items[1].ID)
 	_, err = db.ExecContext(ctx, "DELETE FROM data_helper_users WHERE id = "+dialect.Placeholder(1), 2)
 	require.NoError(t, err)
-	require.NoError(t, insertUser(ctx, db, dialect, 7, user{10, 0, "Before boundary", "SECRET"}))
-	require.NoError(t, insertUser(ctx, db, dialect, 7, user{11, 1, "After boundary", "SECRET"}))
+	require.NoError(t, insertUser(ctx, db, dialect, 7, &user{10, 0, "Before boundary", "SECRET"}))
+	require.NoError(t, insertUser(ctx, db, dialect, 7, &user{11, 1, "After boundary", "SECRET"}))
 	next, err := p.Page(ctx, pagination.Request{Limit: 100, After: first.NextCursor})
 	require.NoError(t, err)
 	ids := make([]int64, 0, len(next.Items))
 	for _, u := range next.Items {
 		ids = append(ids, u.ID)
 	}
-	require.Equal(t, []int64{3, 11, 4, 9007199254740993}, ids)
+	var insertedID int64
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT id FROM data_helper_users WHERE name='After boundary'").Scan(&insertedID))
+	require.Equal(t, []int64{3, insertedID, 4, 5}, ids)
 	require.False(t, next.HasMore)
 	terminal := position{Rank: 9007199254740994, ID: 9007199254740994}
 	empty, err := fetchUsers(ctx, db, dialect, &terminal, 2)
