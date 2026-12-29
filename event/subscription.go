@@ -85,7 +85,7 @@ func (s *Subscription) run() {
 			panicked, expired, err := s.invoke(n)
 			s.account(true, err, panicked, expired)
 			if err != nil || panicked != nil || expired {
-				s.bus.options.Logger.Error("event listener failed", "owner", s.source, "listener", s.name, "source", n.envelope.Source, "type", reflect.TypeOf(n.envelope.Data).String(), "error", err, "panic", panicked, "timeout", expired)
+				s.bus.options.Logger.ErrorContext(Suppress(context.Background()), "event listener failed", "owner", s.source, "listener", s.name, "source", n.envelope.Source, "type", reflect.TypeOf(n.envelope.Data).String(), "error", err, "panic", panicked, "timeout", expired)
 			}
 		}
 		count := s.Stats().Dropped
@@ -120,17 +120,22 @@ func (s *Subscription) account(delivered bool, err error, panicked any, expired 
 	s.processed++
 	if delivered {
 		s.stats.Delivered++
+		s.bus.total.Delivered++
 	} else {
 		s.stats.Dropped++
+		s.bus.total.Dropped++
 	}
 	if err != nil {
 		s.stats.Errors++
+		s.bus.total.Errors++
 	}
 	if panicked != nil {
 		s.stats.Panics++
+		s.bus.total.Panics++
 	}
 	if expired {
 		s.stats.Timeouts++
+		s.bus.total.Timeouts++
 	}
 	close(s.changed)
 	s.changed = make(chan struct{})
@@ -138,7 +143,7 @@ func (s *Subscription) account(delivered bool, err error, panicked any, expired 
 
 // reportDrops logs aggregate losses from the worker, never the publication path.
 func (s *Subscription) reportDrops(count uint64) {
-	s.bus.options.Logger.Warn("event listener notifications dropped", "owner", s.source, "listener", s.name, "count", count)
+	s.bus.options.Logger.WarnContext(Suppress(context.Background()), "event listener notifications dropped", "owner", s.source, "listener", s.name, "count", count)
 }
 
 // Flush waits for the notifications accepted before this call, without closing admission.

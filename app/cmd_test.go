@@ -67,7 +67,8 @@ func TestRunCommandContext(t *testing.T) {
 	type key struct{}
 	ctx := context.WithValue(t.Context(), key{}, "value")
 	require.NoError(t, app.RegisterCommand(contextCommand{run: func(got context.Context) (any, error) {
-		require.Equal(t, ctx, got)
+		require.Equal(t, ctx.Done(), got.Done())
+		require.Equal(t, ctx.Err(), got.Err())
 		return got.Value(key{}), nil
 	}}))
 	result, err := app.RunCommand(ctx, "owner", "context")

@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/job/payload"
 	"github.com/go-hypercube/go-hypercube/queue"
@@ -69,8 +70,10 @@ func (app *App) prepareLease(msg *queue.Message, op WorkerOptions) (attemptBudge
 // separate timeout independent of worker cancellation. Lease errors are returned;
 // handler and settlement failures are handled or logged here.
 func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Message, op WorkerOptions) error {
+	ctx = event.StartActivity(ctx)
 	started := time.Now()
 	events := newDeliveryEvents(app.jobPublisher(ctx, msg.Namespace), msg, op.workerID, started)
+	events.snapshot.ID = event.ActivityFrom(ctx).ID
 	events.emit(JobEventPopped, started, "")
 	budget, err := app.prepareLease(msg, op)
 	if err != nil {
@@ -140,8 +143,11 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 		}
 	}
 	failure := events.errorText(runErr)
-	events.emit(JobEventHandlerFinished, finished, failure)
 	var panicErr *JobPanicError
+	if !sensitive && errors.As(runErr, &panicErr) {
+		events.snapshot.Stack = string(panicErr.Stack)
+	}
+	events.emit(JobEventHandlerFinished, finished, failure)
 	if !sensitive && errors.As(runErr, &panicErr) {
 		app.logger.Error("job panicked", "namespace", msg.Namespace, "job", msg.JobName, "err", panicErr, "stack", string(panicErr.Stack))
 	}

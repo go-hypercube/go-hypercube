@@ -941,7 +941,11 @@ func TestRunSeederContext(t *testing.T) {
 	app, mock := newMockApp(t, "postgres")
 	type key struct{}
 	ctx := context.WithValue(t.Context(), key{}, "value")
-	require.NoError(t, app.RegisterSeeder(contextSeeder{run: func(got context.Context) error { require.Equal(t, ctx, got); return nil }}))
+	require.NoError(t, app.RegisterSeeder(contextSeeder{run: func(got context.Context) error {
+		require.Equal(t, ctx.Done(), got.Done())
+		require.Equal(t, "value", got.Value(key{}))
+		return nil
+	}}))
 	mock.ExpectExec(`DO \$setup\$`).WillReturnResult(sqlmock.NewResult(0, 0))
 	expectSeederClaim(mock, "owner", "context")
 	mock.ExpectQuery("SELECT EXISTS").WithArgs("owner", "context").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))

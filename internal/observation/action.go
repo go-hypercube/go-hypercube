@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/event"
@@ -19,6 +20,8 @@ type Action struct {
 	wrap func(event.Operation) any
 	// operation identifies the observed action.
 	operation event.Operation
+	// activity ties the operation identity to its nested execution context.
+	activity event.Activity
 	// started supplies a monotonic duration origin.
 	started time.Time
 }
@@ -26,6 +29,11 @@ type Action struct {
 // Begin publishes the start of an operation without changing its execution result.
 func Begin(ctx context.Context, client *event.Client, name string, wrap func(event.Operation) any) *Action {
 	a := &Action{client: client, wrap: wrap, operation: event.Operation{ID: rand.Text(), Action: name, Status: event.Started}, started: time.Now()}
+	parent := event.ActivityFrom(ctx)
+	a.activity = event.Activity{ID: a.operation.ID, ParentID: parent.ID, RootID: parent.RootID}
+	if a.activity.RootID == "" {
+		a.activity.RootID = a.operation.ID
+	}
 	a.publish(ctx)
 	return a
 }
@@ -36,7 +44,7 @@ func (a *Action) Skip() { a.operation.Status = event.Skipped }
 // Finish publishes a terminal snapshot after all operation bookkeeping.
 func (a *Action) Finish(ctx context.Context, err error) {
 	if a.client != nil {
-		_ = a.client.Publish(ctx, a.Result(err))
+		_ = a.client.Publish(a.Context(ctx), a.Result(err))
 	}
 }
 
@@ -78,6 +86,7 @@ func (a *Action) End(ctx context.Context, result *error) {
 		return
 	}
 	if value := recover(); value != nil {
+		a.operation.Stack = string(debug.Stack())
 		a.Finish(ctx, fmt.Errorf("operation panicked: %v", value))
 		panic(value)
 	}
@@ -87,6 +96,11 @@ func (a *Action) End(ctx context.Context, result *error) {
 // publish deliberately ignores admission errors: observation cannot fail an action.
 func (a *Action) publish(ctx context.Context) {
 	if a.client != nil {
-		_ = a.client.Publish(ctx, a.wrap(a.operation))
+		_ = a.client.Publish(a.Context(ctx), a.wrap(a.operation))
 	}
+}
+
+// Context associates nested work with this invocation without changing cancellation.
+func (a *Action) Context(ctx context.Context) context.Context {
+	return event.WithActivity(ctx, a.activity)
 }

@@ -33,7 +33,7 @@ func (app *App) beginMigrationBatch(ctx context.Context, name, namespace, direct
 		progress.id = op.ID
 		return migration.BatchEvent{Operation: op, Namespace: namespace, Direction: direction, Target: target, Completed: progress.completed}
 	})
-	return context.WithValue(ctx, migrationBatchKey{}, progress), action
+	return context.WithValue(action.Context(ctx), migrationBatchKey{}, progress), action
 }
 
 // runMigration publishes item outcomes only after the store reports commit success.
@@ -47,6 +47,7 @@ func (app *App) runMigration(ctx context.Context, namespace string, m *migration
 	action := observation.Begin(notificationCtx, app.events.Client(namespace), direction, func(op event.Operation) any {
 		return migration.Event{Operation: op, Namespace: namespace, Name: m.Name(), Direction: direction, BatchID: batchID}
 	})
+	ctx = action.Context(ctx)
 	defer action.End(notificationCtx, &err)
 	if direction == "up" {
 		err = app.dbStore().ApplyMigration(ctx, namespace, m.Name(), m.Up)

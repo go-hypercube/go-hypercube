@@ -80,6 +80,8 @@ type JobEvent struct {
 	JobName string
 	// Attempt is the driver's delivery-attempt number.
 	Attempt int
+	// Stack contains available handler panic stack information; protected jobs omit it.
+	Stack string
 	// Error describes a failed handler, the reason for a retry or dead-letter,
 	// or a settlement error, depending on Kind.
 	Error string

@@ -46,6 +46,7 @@ func (app *App) schedule(crontab, namespace string, task func(context.Context) e
 		action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any {
 			return scheduler.Event{Operation: op, Namespace: namespace, Name: name, ScheduleID: id}
 		})
+		ctx = action.Context(ctx)
 		defer action.End(ctx, &err)
 		return task(ctx)
 	}

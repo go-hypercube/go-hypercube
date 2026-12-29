@@ -82,7 +82,8 @@ func TestPluginDispatch(t *testing.T) {
 	defer cancel()
 	config := job.DispatchConfig{Delay: time.Second, VisibilityTimeout: 2 * time.Minute}
 	require.NoError(t, plugins[0].registeredApp.Dispatch(ctx, "send-email", []byte("later"), config))
-	require.Equal(t, ctx, q.contexts[2])
+	require.Equal(t, ctx.Done(), q.contexts[2].Done())
+	require.Equal(t, ctx.Err(), q.contexts[2].Err())
 	require.Equal(t, "first", q.messages[2].Namespace)
 	require.Equal(t, []byte("later"), q.messages[2].Payload)
 	require.Equal(t, config.Delay, q.messages[2].Delay)
