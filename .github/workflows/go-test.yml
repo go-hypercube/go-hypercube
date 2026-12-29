@@ -194,7 +194,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-cache-memory
-          ref: 109ab130bb5f3d88554aa6a66dfa59975cd8de54
+          ref: 1263d6b7f2779040b83a5a8cbbc480cc39816430
           path: hypercube-cache-memory
       - uses: actions/setup-go@v7
         with:
@@ -410,7 +410,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-cache-memory
-          ref: 109ab130bb5f3d88554aa6a66dfa59975cd8de54
+          ref: 1263d6b7f2779040b83a5a8cbbc480cc39816430
           path: hypercube-cache-memory
       - uses: actions/setup-go@v7
         with:
@@ -447,7 +447,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-cache-redis
-          ref: bbb06470b43089241db28ecb99fa24539138d07f
+          ref: 8c1a513492c4996c74e8f1dfa0432867dbda2782
           path: hypercube-cache-redis
       - uses: actions/setup-go@v7
         with:
@@ -486,7 +486,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-cache-valkey
-          ref: c66c11240fa81e4de8c89a0afb5b316850750a02
+          ref: f9955d50deb0fec11003eea003ba2c6d71c26408
           path: hypercube-cache-valkey
       - uses: actions/setup-go@v7
         with:
@@ -542,7 +542,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-cache-sql
-          ref: 9bd3a84aaa64ceafa5901422f573fd06069e89a6
+          ref: 6defac0142b0ca6ca5f1c404e123fa8036ec2f43
           path: hypercube-cache-sql
       - uses: actions/setup-go@v7
         with:
