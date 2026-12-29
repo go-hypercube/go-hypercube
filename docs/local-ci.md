@@ -35,3 +35,14 @@ Before pushing cross-repository API changes, run make ci-check. A local make tes
 against development siblings alone does not validate the combination CI builds.
 When a dependency API changed, update related workflow pins together and rerun.
 Floating refs may change after a check; pin reviewed commits for reproducibility.
+
+Cache lock CI includes pinned memory, Redis, Valkey, and SQL driver jobs against
+this framework checkout; the aggregate CI job requires all four. Redis and
+Valkey process tests require REDIS_ADDR and VALKEY_ADDR. SQL process tests run
+against PostgreSQL and MySQL using POSTGRES_DSN and MYSQL_DSN; deterministic
+SQLite conformance runs in the regular SQL suite. Configured unreachable services
+fail rather than skip. Enumerate the actor, ownership, and scheduler tests with
+`go test -list 'TestLive.*Lock' ./...` before running the relevant driver suites.
+Process tests use independent clients and pipe barriers, and recover killed
+owners through backend expiry. Local TTL cancellation is cooperative; forced
+replacement is detected on release, rather than by polling callback ownership.

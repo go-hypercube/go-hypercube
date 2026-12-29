@@ -395,3 +395,14 @@ The opt-in [`inspect`](inspect) package provides an embedded, authorized dashboa
 read-only JSON API, correlated request/job timelines, dependency watchers, redaction,
 and bounded memory or SQL history. See its [setup guide](inspect/README.md) and
 [runnable example](examples/inspect). Collection and previews require explicit setup.
+
+### Coordinating cache locks
+
+All cache drivers support immediate, expiring `Cache.Lock` ownership with explicit
+`Renew` and owner-safe `Release`. Memory coordinates one instance; Redis, Valkey,
+and SQL coordinate shared clients and processes. Optional `scheduler.JobConfig.Lock`
+coordinates direct callbacks or enqueueing with cooperative TTL cancellation.
+Jobs can acquire resource locks through their existing `job.App.Cache`, while
+queue delivery leases retain their existing visibility and settlement behavior.
+See [cache lock semantics and examples](cache/README.md) for scoping, retry, cleanup,
+and native gocron adapter guarantees.
