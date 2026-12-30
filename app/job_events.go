@@ -93,6 +93,8 @@ type JobEvent struct {
 // deliveryEvents keeps a copy of the delivery metadata for use after the
 // worker transfers ownership of the message during settlement.
 type deliveryEvents struct {
+	// production owns the live delivery scope independently of inspection.
+	production *deliveryObservation
 	// publish admits detached snapshots to the shared bus.
 	publish func(JobEvent)
 	// started supplies the delivery attempt duration origin.

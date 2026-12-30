@@ -12,6 +12,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/internal/preview"
+	"github.com/go-hypercube/go-hypercube/observe"
 
 	"github.com/go-hypercube/go-hypercube/web/internal/requeststate"
 	"github.com/gorilla/csrf"
@@ -40,6 +41,17 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r, observed := s.observationContext(r)
+		ctx, span := observe.Start(r.Context(), s.application.Instrumentation(), observe.Operation{Component: "http", Name: "request", Kind: observe.KindServer, Method: r.Method})
+		r = r.WithContext(ctx)
+		result := observe.Result{Outcome: observe.OutcomeError, ErrorClass: "request_aborted"}
+		defer func() {
+			if value := recover(); value != nil {
+				result.Outcome, result.ErrorClass = observe.OutcomeError, "panic"
+				span.End(result)
+				panic(value)
+			}
+			span.End(result)
+		}()
 		started := time.Now()
 		a := event.ActivityFrom(r.Context())
 		snapshot := RequestEvent{Operation: event.Operation{ID: a.ID, Action: "request", Status: event.Started}, Method: r.Method, Path: r.URL.Path}
@@ -91,6 +103,10 @@ func (s *Server) dispatch(mux *http.ServeMux, patterns map[string]*Route) http.H
 			snapshot.Operation.Status = event.Completed
 			if status >= 500 || snapshot.Error != "" {
 				snapshot.Operation.Status = event.Failed
+			}
+			result = observe.Result{Outcome: observe.OutcomeSuccess, Route: snapshot.Route, Status: int(status)}
+			if snapshot.Operation.Status == event.Failed {
+				result.Outcome, result.ErrorClass = observe.OutcomeError, "http_error"
 			}
 			snapshot.Duration = time.Since(started)
 			if s.observationOptions.Headers {

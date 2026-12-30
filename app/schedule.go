@@ -9,6 +9,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/job"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/google/uuid"
@@ -43,7 +44,7 @@ func (app *App) schedule(crontab, namespace string, task func(context.Context) e
 	}
 	id, name := config.ID, config.Name
 	observed := func(ctx context.Context) (err error) {
-		action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any {
+		action := observation.BeginInstrumented(ctx, app.eventClient(namespace), app.instrumentation, observe.Operation{Component: "schedule", Name: name, Kind: observe.KindInternal, Namespace: namespace}, "run", func(op event.Operation) any {
 			return scheduler.Event{Operation: op, Namespace: namespace, Name: name, ScheduleID: id}
 		})
 		ctx = action.Context(ctx)

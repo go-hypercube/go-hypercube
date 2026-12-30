@@ -6,12 +6,13 @@ import (
 
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/plugin"
 )
 
 // lifecycleAction starts a notification pair for an actual lifecycle transition.
 func (app *App) lifecycleAction(ctx context.Context, name string) *observation.Action {
-	return observation.Begin(ctx, app.Events(), name, func(op event.Operation) any { return LifecycleEvent{Operation: op} })
+	return observation.BeginInstrumented(ctx, app.Events(), app.instrumentation, observe.Operation{Component: "lifecycle", Name: name, Kind: observe.KindInternal, Namespace: hostAppNamespace}, name, func(op event.Operation) any { return LifecycleEvent{Operation: op} })
 }
 
 // finishStartup commits successful startup state before publishing completion.
@@ -21,10 +22,10 @@ func (app *App) finishStartup(ctx context.Context, phase lifecyclePhase, action 
 }
 
 // runPluginAction observes a callback without changing its result or panic behavior.
-func (app *App) runPluginAction(ctx context.Context, p plugin.Plugin, name string, run func() error) (err error) {
-	action := observation.Begin(ctx, app.events.Client(p.Name()), name, func(op event.Operation) any { return plugin.LifecycleEvent{Operation: op, Name: p.Name()} })
+func (app *App) runPluginAction(ctx context.Context, p plugin.Plugin, name string, run func(context.Context) error) (err error) {
+	action := observation.BeginInstrumented(ctx, app.events.Client(p.Name()), app.instrumentation, observe.Operation{Component: "plugin", Name: name, Kind: observe.KindInternal, Namespace: p.Name()}, name, func(op event.Operation) any { return plugin.LifecycleEvent{Operation: op, Name: p.Name()} })
 	defer action.End(ctx, &err)
-	return run()
+	return run(action.Context(ctx))
 }
 
 // recoverStartup is deferred by startup transitions to finish ownership cleanup
@@ -58,5 +59,5 @@ func (app *App) runPluginCleanup(ctx context.Context, p plugin.Plugin, hook plug
 			err = &pluginCleanupPanicError{value: value}
 		}
 	}()
-	return app.runPluginAction(ctx, p, "shutdown", func() error { return hook.Shutdown(ctx, app.forPlugin(p)) })
+	return app.runPluginAction(ctx, p, "shutdown", func(ctx context.Context) error { return hook.Shutdown(ctx, app.forPlugin(p)) })
 }

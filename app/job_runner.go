@@ -10,6 +10,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/job/payload"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/queue"
 )
 
@@ -69,14 +70,31 @@ func (app *App) prepareLease(msg *queue.Message, op WorkerOptions) (attemptBudge
 // and acknowledges, retries, or dead-letters the delivery. Settlement uses a
 // separate timeout independent of worker cancellation. Lease errors are returned;
 // handler and settlement failures are handled or logged here.
-func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Message, op WorkerOptions) error {
+func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Message, op WorkerOptions) (resultErr error) {
+	ctx = extractJobContext(ctx, app.instrumentation, msg.Extra)
+	ctx = observe.WithInstrumentation(ctx, app.instrumentation)
+	ctx, span := observe.Start(ctx, app.instrumentation, observe.Operation{Component: "job", Name: msg.JobName, Kind: observe.KindConsumer, Namespace: msg.Namespace, Queue: msg.QueueName})
+	production := &deliveryObservation{scope: span, result: observe.Result{Outcome: observe.OutcomeSuccess}}
+	defer func() {
+		if value := recover(); value != nil {
+			span.End(observe.Result{Outcome: observe.OutcomeError, ErrorClass: "panic"})
+			panic(value)
+		}
+		if resultErr != nil {
+			production.result = observe.Result{Outcome: observe.OutcomeError, ErrorClass: observe.Classify(resultErr)}
+		}
+		span.End(production.result)
+	}()
 	ctx = event.StartActivity(ctx)
 	started := time.Now()
 	events := newDeliveryEvents(app.jobPublisher(ctx, msg.Namespace), msg, op.workerID, started)
+	events.production = production
+	production.stage("popped", nil)
 	events.snapshot.ID = event.ActivityFrom(ctx).ID
 	events.emit(JobEventPopped, started, "")
 	budget, err := app.prepareLease(msg, op)
 	if err != nil {
+		production.stage("preparation_failed", err)
 		return err
 	}
 	settle := func() (context.Context, context.CancelFunc) {
@@ -86,6 +104,7 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 	j, required, ok := app.lookupJobPolicy(msg.Namespace, msg.JobName)
 	if !ok {
 		cause := fmt.Errorf("job %q not registered in namespace %q", msg.JobName, msg.Namespace)
+		production.stage("unregistered", cause)
 		app.logger.Error(
 			"unregistered job, dead-lettering",
 			"namespace", msg.Namespace,
@@ -103,6 +122,7 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 	sensitive := required || msg.PayloadEncoding == queue.PayloadEncodingEncrypted
 	if prepErr != nil {
 		attempt.close()
+		production.stage("payload_rejected", prepErr)
 		events.emit(JobEventPayloadRejected, time.Now(), events.errorText(prepErr))
 		settleCtx, cancel := settle()
 		defer cancel()
@@ -124,9 +144,13 @@ func (app *App) processMessageWithOptions(ctx context.Context, msg *queue.Messag
 		}
 		return nil
 	}
+	production.stage("prepared", nil)
 	scope := app.forJob(j, msg, attempt.extendVisibility)
+	production.stage("handler_started", nil)
 	events.emit(JobEventHandlerStarted, time.Now(), "")
+	handlerStarted := time.Now()
 	runErr := handleJob(attempt.ctx, j, scope, prepared)
+	production.stage("handler_finished", runErr, time.Since(handlerStarted))
 	finished := time.Now()
 	attempt.close()
 	permanent := job.IsPermanent(runErr)

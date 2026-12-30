@@ -8,6 +8,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/namespaced"
+	"github.com/go-hypercube/go-hypercube/observe"
 )
 
 // RegisterCommand registers cmds under the framework's own reserved
@@ -68,7 +69,7 @@ func (app *App) registerCommandForNamespace(namespace string, cmds ...cmd.Comman
 // count, a generated ID) to the caller of RunCommand.
 // Optional args are copied into the command scope and exposed through cmd.App.Args.
 func (app *App) RunCommand(ctx context.Context, namespace, cmdName string, args ...string) (result any, err error) {
-	action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any { return cmd.Event{Operation: op, Namespace: namespace, Name: cmdName} })
+	action := observation.BeginInstrumented(ctx, app.eventClient(namespace), app.instrumentation, observe.Operation{Component: "command", Name: cmdName, Kind: observe.KindInternal, Namespace: namespace}, "run", func(op event.Operation) any { return cmd.Event{Operation: op, Namespace: namespace, Name: cmdName} })
 	ctx = action.Context(ctx)
 	defer action.End(ctx, &err)
 	if err := app.executionError(); err != nil {
