@@ -17,6 +17,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/web/render"
 	"github.com/gorilla/csrf"
 )
@@ -233,7 +234,10 @@ func (c *Context) FlashInput(fields ...string) error {
 // then writes a 200 response. Templates must be configured with WithTemplates or
 // Options.Templates. Rendering is buffered so errors do not write partial pages.
 func (c *Context) View(name string, data any) (err error) {
-	action := observation.Begin(c.Request.Context(), c.server.application.Events(), "render", func(op event.Operation) any { return ViewEvent{Operation: op, Name: name} })
+	action := observation.BeginInstrumented(c.Request.Context(), c.server.application.Events(), c.server.application.Instrumentation(), observe.Operation{Component: "view", Name: name, Kind: observe.KindInternal}, "render", func(op event.Operation) any { return ViewEvent{Operation: op, Name: name} })
+	original := c.Request
+	c.Request = c.Request.WithContext(action.Context(c.Request.Context()))
+	defer func() { c.Request = original }()
 	defer action.End(c.Request.Context(), &err)
 	if c.server.templates == nil {
 		return fmt.Errorf("templates are not configured")

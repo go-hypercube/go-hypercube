@@ -11,8 +11,10 @@ import (
 )
 
 type deadLetterMetadata struct {
-	Error         string `json:"error"`
-	PreviousExtra []byte `json:"previous_extra,omitempty"`
+	// Observe keeps propagation accessible across repeated dead-letter and redrive cycles.
+	Observe       *propagationCarrier `json:"_hypercube_observe,omitempty"`
+	Error         string              `json:"error"`
+	PreviousExtra []byte              `json:"previous_extra,omitempty"`
 }
 
 // deadLetter records the handler failure in the queue message and delegates the
@@ -20,6 +22,7 @@ type deadLetterMetadata struct {
 // retained inside the failure metadata rather than discarded.
 func (app *App) deadLetter(ctx context.Context, msg *queue.Message, cause error) error {
 	extra, err := json.Marshal(deadLetterMetadata{
+		Observe:       readJobCarrier(msg.Extra),
 		Error:         app.settlementDiagnostic(msg, cause).Error(),
 		PreviousExtra: msg.Extra,
 	})
@@ -37,6 +40,13 @@ func (app *App) deadLetter(ctx context.Context, msg *queue.Message, cause error)
 // reportJobSettlement uses the snapshot on success, when the driver owns msg.
 func (app *App) reportJobSettlement(events deliveryEvents, msg *queue.Message, kind JobEventKind, operation JobSettlementOperation, reason string, err error) {
 	at := time.Now()
+	if events.production != nil {
+		name := string(kind)
+		if err != nil {
+			name = string(JobEventSettlementFailed)
+		}
+		events.production.stage(name, err)
+	}
 	if err == nil {
 		events.emit(kind, at, reason)
 		return

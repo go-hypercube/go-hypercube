@@ -20,6 +20,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/job/payload"
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/go-hypercube/go-hypercube/namespaced"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/plugin"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
@@ -30,6 +31,8 @@ import (
 
 // App coordinates the framework lifecycle and shares dependencies with execution scopes.
 type App struct {
+	// instrumentation is the optional caller-owned production observer.
+	instrumentation observe.Instrumentation
 	// health runs immutable selected dependency checks.
 	health *health.Runner
 	// draining permanently closes the readiness gate under stateMu.
@@ -139,6 +142,7 @@ func New(op *Options) (*App, error) {
 	}
 	application := &App{
 		health:           runner,
+		instrumentation:  op.Instrumentation,
 		events:           events,
 		payloadProtector: protector,
 		database:         op.Database,
@@ -175,6 +179,8 @@ func (app *App) Translator() *i18n.Translator { return app.translator.Load() }
 
 // Options supplies application dependencies and optional shared service overrides.
 type Options struct {
+	// Instrumentation supplies optional caller-owned production instrumentation.
+	Instrumentation observe.Instrumentation
 	// Health selects explicit readiness checks; zero enables lifecycle-only health.
 	Health health.Options
 	// JobPayloadEncryption supplies payload protection; nil disables encryption.
@@ -221,3 +227,6 @@ func (o Options) validate() error {
 	}
 	return o.DatabaseDialect.Validate()
 }
+
+// Instrumentation returns the optional caller-owned production observer.
+func (app *App) Instrumentation() observe.Instrumentation { return app.instrumentation }

@@ -12,6 +12,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/job"
 	payloadcrypto "github.com/go-hypercube/go-hypercube/job/payload"
 	"github.com/go-hypercube/go-hypercube/namespaced"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/google/uuid"
 )
@@ -120,7 +121,7 @@ func (app *App) Dispatch(ctx context.Context, jobName string, payload []byte, co
 func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload []byte, config job.DispatchConfig) (err error) {
 	messageID := uuid.NewString()
 	queueName := ""
-	action := observation.Begin(ctx, app.eventClient(namespace), "dispatch", func(op event.Operation) any {
+	action := observation.BeginInstrumented(ctx, app.eventClient(namespace), app.instrumentation, observe.Operation{Component: "job", Name: jobName, Kind: observe.KindProducer, Namespace: namespace}, "dispatch", func(op event.Operation) any {
 		return job.DispatchEvent{Operation: op, Namespace: namespace, JobName: jobName, QueueName: queueName, MessageID: messageID}
 	})
 	ctx = action.Context(ctx)
@@ -171,6 +172,7 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 		return errors.Join(job.ErrDispatchUnavailable, queue.ErrInvalidArgument)
 	}
 	queueName = job.QueueNameFor(j)
+	action.Queue(queueName)
 	msg := &queue.Message{
 		ID:                messageID,
 		QueueName:         queueName,
@@ -188,6 +190,7 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 		msg.Payload = protected
 		msg.PayloadEncoding = queue.PayloadEncodingEncrypted
 	}
+	msg.Extra = injectJobContext(ctx, app.instrumentation, msg.Extra)
 	submitted = true
 	if err := app.queue.Push(ctx, msg); err != nil {
 		return fmt.Errorf("dispatch job %q in namespace %q: %w", jobName, namespace, errors.Join(job.ErrDispatchUncertain, err))

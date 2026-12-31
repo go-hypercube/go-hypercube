@@ -6,6 +6,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/migration"
+	"github.com/go-hypercube/go-hypercube/observe"
 )
 
 // migrationBatchKey scopes nested migration helpers to their public invocation.
@@ -29,7 +30,7 @@ func (app *App) beginMigrationBatch(ctx context.Context, name, namespace, direct
 	if source == "" {
 		source = hostAppNamespace
 	}
-	action := observation.Begin(ctx, app.events.Client(source), name, func(op event.Operation) any {
+	action := observation.BeginInstrumented(ctx, app.events.Client(source), app.instrumentation, observe.Operation{Component: "migration", Name: name, Kind: observe.KindInternal, Namespace: namespace}, name, func(op event.Operation) any {
 		progress.id = op.ID
 		return migration.BatchEvent{Operation: op, Namespace: namespace, Direction: direction, Target: target, Completed: progress.completed}
 	})
@@ -44,10 +45,10 @@ func (app *App) runMigration(ctx context.Context, namespace string, m *migration
 		batchID = progress.id
 	}
 	notificationCtx := context.WithValue(ctx, migrationBatchKey{}, nil)
-	action := observation.Begin(notificationCtx, app.events.Client(namespace), direction, func(op event.Operation) any {
+	action := observation.BeginInstrumented(notificationCtx, app.events.Client(namespace), app.instrumentation, observe.Operation{Component: "migration", Name: m.Name(), Kind: observe.KindInternal, Namespace: namespace}, direction, func(op event.Operation) any {
 		return migration.Event{Operation: op, Namespace: namespace, Name: m.Name(), Direction: direction, BatchID: batchID}
 	})
-	ctx = action.Context(ctx)
+	ctx = context.WithValue(action.Context(notificationCtx), migrationBatchKey{}, progress)
 	defer action.End(notificationCtx, &err)
 	if direction == "up" {
 		err = app.dbStore().ApplyMigration(ctx, namespace, m.Name(), m.Up)

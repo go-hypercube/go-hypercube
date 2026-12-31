@@ -10,6 +10,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
 	"github.com/go-hypercube/go-hypercube/namespaced"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/seeder"
 	"github.com/google/uuid"
 )
@@ -131,7 +132,7 @@ func (app *App) RunSeeder(ctx context.Context, namespace, name string, force boo
 
 // runSeeder observes execution through claim release and history bookkeeping.
 func (app *App) runSeeder(ctx context.Context, namespace string, s seeder.Seeder, force bool) (err error) {
-	action := observation.Begin(ctx, app.eventClient(namespace), "run", func(op event.Operation) any {
+	action := observation.BeginInstrumented(ctx, app.eventClient(namespace), app.instrumentation, observe.Operation{Component: "seeder", Name: s.Name(), Kind: observe.KindInternal, Namespace: namespace}, "run", func(op event.Operation) any {
 		return seeder.Event{Operation: op, Namespace: namespace, Name: s.Name(), Force: force}
 	})
 	ctx = action.Context(ctx)

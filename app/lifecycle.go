@@ -95,6 +95,7 @@ func (app *App) Setup(ctx context.Context) error {
 		return err
 	}
 	action := app.lifecycleAction(ctx, "setup")
+	ctx = action.Context(ctx)
 	defer app.recoverStartup(ctx, action)
 	if err := app.setup(ctx); err != nil {
 		action.Finish(ctx, err)
@@ -122,7 +123,7 @@ func (app *App) setup(ctx context.Context) error {
 			return err
 		}
 		app.started = append(app.started, p)
-		if err := app.runPluginAction(ctx, p, "register", func() error {
+		if err := app.runPluginAction(ctx, p, "register", func(ctx context.Context) error {
 			registration, err := p.Register(ctx, app.forPlugin(p))
 			if err != nil {
 				return fmt.Errorf("register plugin %q: %w", p.Name(), err)
@@ -162,13 +163,14 @@ func (app *App) Boot(ctx context.Context) error {
 		return err
 	}
 	action := app.lifecycleAction(ctx, "boot")
+	ctx = action.Context(ctx)
 	defer app.recoverStartup(ctx, action)
 	for _, p := range app.plugins {
 		if err := ctx.Err(); err != nil {
 			action.Finish(ctx, err)
 			return app.failStartup(ctx, err)
 		}
-		if err := app.runPluginAction(ctx, p, "boot", func() error { return p.Boot(ctx, app.forPlugin(p)) }); err != nil {
+		if err := app.runPluginAction(ctx, p, "boot", func(ctx context.Context) error { return p.Boot(ctx, app.forPlugin(p)) }); err != nil {
 			cause := fmt.Errorf("boot plugin %q: %w", p.Name(), err)
 			action.Finish(ctx, cause)
 			return app.failStartup(ctx, cause)
@@ -217,6 +219,7 @@ func (app *App) Shutdown(ctx context.Context) error {
 		return err
 	}
 	action := app.lifecycleAction(ctx, "shutdown")
+	ctx = action.Context(ctx)
 	cleanupErr := app.cleanupPlugins(ctx)
 	drainErr := app.events.CloseWithFinal(ctx, hostAppNamespace, func(drainErr error) any {
 		return action.Result(errors.Join(cleanupErr, drainErr))

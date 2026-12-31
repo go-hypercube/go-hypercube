@@ -14,6 +14,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/i18n"
 	"github.com/go-hypercube/go-hypercube/internal/container"
 	"github.com/go-hypercube/go-hypercube/job"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/go-hypercube/go-hypercube/session"
 	"github.com/go-hypercube/go-hypercube/storage"
@@ -21,7 +22,9 @@ import (
 
 // App supplies shared dependencies and operations scoped to a plugin's namespace.
 type App struct {
-	plugin Plugin
+	// instrumentation is the optional caller-owned production observer.
+	instrumentation observe.Instrumentation
+	plugin          Plugin
 
 	// DB is the caller-owned shared SQL connection; it may be nil in SQL-free scopes.
 	DB *sql.DB
@@ -54,6 +57,8 @@ type App struct {
 
 // Options supplies the host application's dependencies and scoped plugin operations.
 type Options struct {
+	// Instrumentation supplies optional caller-owned production instrumentation.
+	Instrumentation observe.Instrumentation
 	// Sessions supplies the host provider, which may be nil; no replacement is created.
 	Sessions *session.Provider
 	// Translator supplies the host application's message translator.
@@ -89,6 +94,7 @@ type Options struct {
 func NewAppForPlugin(op *Options) *App {
 	return &App{
 		Dialect:            op.DatabaseDialect,
+		instrumentation:    op.Instrumentation,
 		plugin:             op.Plugin,
 		DB:                 op.Database,
 		Cache:              op.Cache,
@@ -112,3 +118,6 @@ func (app *App) Sessions() *session.Provider { return app.sessions }
 
 // Translator returns the host application's shared immutable message translator.
 func (app *App) Translator() *i18n.Translator { return app.translator }
+
+// Instrumentation returns the optional caller-owned production observer.
+func (app *App) Instrumentation() observe.Instrumentation { return app.instrumentation }

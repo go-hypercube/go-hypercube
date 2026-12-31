@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/observation"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/queue"
 )
 
@@ -34,10 +35,11 @@ func (app *App) Worker(ctx context.Context, op WorkerOptions) (err error) {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	action := observation.Begin(ctx, app.Events(), "worker", func(meta event.Operation) any {
+	action := observation.BeginInstrumented(ctx, app.Events(), app.instrumentation, observe.Operation{Component: "worker", Name: "worker", Kind: observe.KindInternal, Queue: op.QueueName}, "worker", func(meta event.Operation) any {
 		op.workerID = meta.ID
 		return WorkerEvent{Operation: meta, QueueName: op.QueueName}
 	})
+	ctx = action.Context(ctx)
 	defer action.End(ctx, &err)
 	originalHandler := op.ErrorHandler
 	op.ErrorHandler = func(cause error) {

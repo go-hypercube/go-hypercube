@@ -1,4 +1,4 @@
-.PHONY: test race lint fmt ci-check ci-check-all ci-test
+.PHONY: test race lint fmt
 
 # Test the codebase
 test:
@@ -18,13 +18,3 @@ lint:
 fmt:
 	@echo "Formatting using golangci-lint"
 	@golangci-lint fmt ./...
-
-# Compile Go test packages using the workflow's actual companion revisions.
-ci-check:
-	python3 scripts/ci-local.py --repo .
-
-ci-check-all:
-	python3 scripts/ci-local.py --repo . --all
-
-ci-test:
-	python3 scripts/ci-local.py --repo . --full

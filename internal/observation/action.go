@@ -10,10 +10,17 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/observe"
 )
 
 // Action tracks one operation's start and terminal notification.
 type Action struct {
+	// scope observes the live operation.
+	scope observe.Scope
+	// queue records the resolved producer queue.
+	queue string
+	// ctx carries its observer execution values.
+	ctx context.Context
 	// client publishes immutable notifications in the operation's namespace.
 	client *event.Client
 	// wrap supplies the subsystem-specific snapshot for each status.
@@ -38,19 +45,42 @@ func Begin(ctx context.Context, client *event.Client, name string, wrap func(eve
 	return a
 }
 
+// BeginInstrumented starts a live scope alongside the existing inspection events.
+func BeginInstrumented(ctx context.Context, client *event.Client, instrumentation observe.Instrumentation, op observe.Operation, name string, wrap func(event.Operation) any) *Action {
+	ctx = observe.WithInstrumentation(ctx, instrumentation)
+	ctx, scope := observe.Start(ctx, instrumentation, op)
+	a := Begin(ctx, client, name, wrap)
+	a.scope, a.ctx = scope, ctx
+	return a
+}
+
+// Queue records the configured queue resolved after the operation started.
+func (a *Action) Queue(name string) { a.queue = name }
+
 // Skip marks an operation that intentionally performed no work.
 func (a *Action) Skip() { a.operation.Status = event.Skipped }
 
 // Finish publishes a terminal snapshot after all operation bookkeeping.
 func (a *Action) Finish(ctx context.Context, err error) {
+	result := a.Result(err)
 	if a.client != nil {
-		_ = a.client.Publish(a.Context(ctx), a.Result(err))
+		_ = a.client.Publish(a.Context(ctx), result)
 	}
 }
 
 // Result constructs a terminal snapshot without publishing it, allowing an owner
 // to include notification-drain failures before closing its bus with a final event.
 func (a *Action) Result(err error) any {
+	if a.scope != nil {
+		outcome := observe.OutcomeSuccess
+		if a.operation.Status == event.Skipped {
+			outcome = observe.OutcomeSkipped
+		}
+		if err != nil {
+			outcome = observe.OutcomeError
+		}
+		a.scope.End(observe.Result{Outcome: outcome, ErrorClass: observe.Classify(err), Queue: a.queue})
+	}
 	if a.operation.Status != event.Skipped {
 		a.operation.Status = event.Completed
 	}
@@ -102,5 +132,8 @@ func (a *Action) publish(ctx context.Context) {
 
 // Context associates nested work with this invocation without changing cancellation.
 func (a *Action) Context(ctx context.Context) context.Context {
+	if a.ctx != nil {
+		ctx = a.ctx
+	}
 	return event.WithActivity(ctx, a.activity)
 }

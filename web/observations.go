@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/internal/preview"
+	"github.com/go-hypercube/go-hypercube/observe"
 )
 
 // RequestEvent observes the outer request lifecycle without retaining HTTP objects.
@@ -86,6 +87,14 @@ func (s *Server) observationContext(r *http.Request) (*http.Request, *requestObs
 	if excluded {
 		ctx = event.Suppress(ctx)
 	}
+	carrier := map[string]string{}
+	for _, key := range []string{"traceparent", "tracestate"} {
+		if value := r.Header.Get(key); value != "" && len(value) <= 4096 {
+			carrier[key] = value
+		}
+	}
+	ctx = observe.Extract(ctx, s.application.Instrumentation(), carrier)
+	ctx = observe.WithInstrumentation(ctx, s.application.Instrumentation())
 	state := &requestObservation{}
 	return r.WithContext(context.WithValue(ctx, requestObservationKey{}, state)), state
 }
