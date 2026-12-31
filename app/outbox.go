@@ -24,6 +24,10 @@ func (app *App) DispatchTx(ctx context.Context, tx database.DBTX, name string, d
 func (app *App) dispatchTx(ctx context.Context, executor database.DBTX, namespace, name string, data []byte, config job.DispatchConfig) (id string, err error) {
 	id = uuid.NewString()
 	recordingID := id
+	recordingScope := ""
+	if app.outbox != nil {
+		recordingScope = app.outbox.Scope()
+	}
 	action := observation.BeginInstrumented(ctx, app.eventClient(namespace), app.instrumentation, observe.Operation{Component: "outbox", Name: "record", Kind: observe.KindInternal, Namespace: namespace}, "record", func(op event.Operation) any {
 		phase := "recording"
 		if op.Status == event.Completed {
@@ -32,7 +36,7 @@ func (app *App) dispatchTx(ctx context.Context, executor database.DBTX, namespac
 		if op.Status == event.Failed {
 			phase = "record_failed"
 		}
-		return outbox.Notification{Operation: op, Phase: phase, MessageID: recordingID, Namespace: namespace, JobName: name}
+		return outbox.Notification{Operation: op, Phase: phase, Scope: recordingScope, MessageID: recordingID, Namespace: namespace, JobName: name}
 	})
 	ctx = action.Context(ctx)
 	defer action.End(ctx, &err)

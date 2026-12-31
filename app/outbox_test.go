@@ -75,6 +75,7 @@ func TestTransactionalDispatch(t *testing.T) {
 		require.NotEqual(t, "committed", n.Phase)
 		require.NotEqual(t, "sent", n.Phase)
 		if n.Phase == "recorded_uncommitted" {
+			require.Equal(t, "app", n.Scope)
 			recorded++
 		}
 	}
