@@ -71,13 +71,17 @@ The default `RandomTokens` uses crypto/rand with 32 random bytes. Custom
 Only SHA-256 token digests are used as storage keys.
 
 ```go
-tokens, err := session.NewJWTTokens(secret, "myapp", "myapp-api")
+keys, err := masters.Derive("session-jwt")
+if err != nil { return err }
+tokens, err := session.NewJWTKeyTokens(keys, "myapp", "myapp-api")
 if err != nil { return err }
 provider, err := session.New(session.Options{Store: store, Tokens: tokens})
 ```
 
 JWT uses go-jose's HS256 signing and strict signature, type, issuer, audience and
-time validation. Supply a separate random signing key of at least 32 bytes. JWT
+time validation. Load `masters` with `config.AppKeys` and derive the `session-jwt`
+keyring; retained masters keep older identified credentials valid. Standalone
+integrations may instead inject a raw secret with `NewJWTTokens`. JWT
 contains a random identifier and timing metadata; mutable values stay in storage.
 JWT expiry has second precision. Each provider accepts its configured strategy;
 changing strategies invalidates previously incompatible credentials.
@@ -123,3 +127,10 @@ construction never changes or resets tables, and schema recreation discards
 existing development sessions.
 
 `web.BearerSessions(provider)` returns `(web.Middleware, error)`. Check the setup error before installing the middleware; nil or invalid providers are rejected. Browser routes require a valid explicit web or application session provider. Stateless API routes need neither cache nor sessions.
+
+For application master keys, derive `session-jwt` with `config.AppKeys` and
+`Ring.Derive`, then call `session.NewJWTKeyTokens(keys, issuer, audience)`.
+New credentials carry the active `kid`; validation accepts only the identified
+configured key while preserving type, issuer, audience, expiry and storage checks.
+Keep previous masters until their credentials expire or are revoked. Existing
+opaque random session credentials do not need application keys.

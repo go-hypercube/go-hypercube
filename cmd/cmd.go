@@ -26,3 +26,17 @@ func NewNamespaced(namespace string, cmd Command) *namespaced.Namespaced[Command
 		Item:      cmd,
 	}
 }
+
+// BootPolicy optionally permits administrative commands to run after Setup without Boot.
+// Commands without this capability retain normal boot behavior.
+type BootPolicy interface {
+	// RequiresBoot reports whether plugin background workers must be started.
+	RequiresBoot() bool
+}
+
+// PartialResult marks a command result safe to serialize even when the command fails.
+// Implementations must expose only nonsensitive diagnostics, never business data or secrets.
+type PartialResult interface {
+	// PartialResult opts this result into error-path reporting.
+	PartialResult()
+}

@@ -49,7 +49,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	decodedKey, err := base64.StdEncoding.DecodeString(cfg.ReadString("APP_KEY"))
+	masters, err := config.AppKeys(cfg)
+	if err != nil {
+		return err
+	}
+	csrfKeys, err := masters.Derive("csrf")
 	if err != nil {
 		return err
 	}
@@ -57,7 +61,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	site := web.New(application, web.WithAddress(cfg.ReadString("HTTP_ADDR")), web.WithDevelopment(development), web.WithCSRFKey(decodedKey), web.WithTemplates(templates))
+	site := web.New(application, web.WithAddress(cfg.ReadString("HTTP_ADDR")), web.WithDevelopment(development), web.WithCSRFKeys(csrfKeys), web.WithTemplates(templates))
 	site.Web(webRoutes)
 	site.API("/api", apiRoutes)
 

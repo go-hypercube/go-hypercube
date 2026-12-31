@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/app"
+	"github.com/go-hypercube/go-hypercube/config"
 	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/job/payload"
@@ -45,9 +46,27 @@ func run() error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	// Supply a persistent 32-byte secret through your secret manager in real deployments.
-	key := []byte(os.Getenv("OUTBOX_KEY"))
-	protector, err := payload.New(payload.Options{ActiveKeyID: "primary", Keys: map[string][]byte{"primary": key}})
+	cfg, err := config.NewEnvConfig("")
+	if err != nil {
+		return err
+	}
+	masters, err := config.AppKeys(cfg)
+	if err != nil {
+		return err
+	}
+	keys, err := masters.Derive("outbox-intent")
+	if err != nil {
+		return err
+	}
+	protector, err := payload.FromKeys(keys, false)
+	if err != nil {
+		return err
+	}
+	jobKeys, err := masters.Derive("job-payload")
+	if err != nil {
+		return err
+	}
+	jobProtector, err := payload.FromKeys(jobKeys, false)
 	if err != nil {
 		return err
 	}
@@ -64,7 +83,7 @@ func run() error {
 		return err
 	}
 	q := memory.New()
-	application, err := app.New(&app.Options{Database: db, DatabaseDialect: database.SQLite, Queue: q, Outbox: store, JobPayloadEncryption: protector, Logger: slog.Default()})
+	application, err := app.New(&app.Options{Database: db, DatabaseDialect: database.SQLite, Queue: q, Outbox: store, JobPayloadEncryption: jobProtector, Logger: slog.Default()})
 	if err != nil {
 		return err
 	}

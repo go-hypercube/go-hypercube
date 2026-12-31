@@ -104,3 +104,13 @@ func (app *App) RelayOutbox(ctx context.Context, options outbox.RelayOptions) er
 
 // Outbox returns the configured store, or nil when transactional dispatch is disabled.
 func (app *App) Outbox() *outbox.Store { return app.outbox }
+
+// ReencryptOutbox rewrites retained encrypted intents and protected job snapshots.
+// It does not start workers or relays.
+func (app *App) ReencryptOutbox(ctx context.Context, options outbox.ReencryptOptions) (outbox.ReencryptReport, error) {
+	if app.outbox == nil {
+		return outbox.ReencryptReport{}, outbox.ErrUnavailable
+	}
+	options.JobProtector = app.payloadProtector
+	return app.outbox.Reencrypt(ctx, options)
+}
