@@ -94,8 +94,8 @@ func (p *Protector) RequireAll() bool { return p != nil && p.options.RequireAll 
 func validMetadata(m Metadata) bool { return m.MessageID != "" && m.QueueName != "" && m.JobName != "" }
 
 // aad implements the version-one associated-data construction.
-func aad(header []byte, m Metadata) []byte {
-	b := append([]byte("hypercube.job-payload\x00"), byte(1))
+func aadFor(domain string, header []byte, m Metadata) []byte {
+	b := append([]byte(domain), byte(1))
 	b = append(b, header...)
 	for _, s := range []string{m.MessageID, m.QueueName, m.Namespace, m.JobName} {
 		b = binary.BigEndian.AppendUint64(b, uint64(len(s)))
@@ -120,6 +120,11 @@ func aead(key []byte) cipher.AEAD {
 // Seal returns an independently allocated envelope preserving nil versus empty.
 // Rotate before 2^32 encryptions per key material across all producers.
 func (p *Protector) Seal(ctx context.Context, m Metadata, plaintext []byte) ([]byte, error) {
+	return p.seal(ctx, "hypercube.job-payload\x00", m, plaintext)
+}
+
+// seal encrypts bytes in an authenticated protocol domain.
+func (p *Protector) seal(ctx context.Context, domain string, m Metadata, plaintext []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -136,7 +141,7 @@ func (p *Protector) Seal(ctx context.Context, m Metadata, plaintext []byte) ([]b
 		inner[0] = 1
 	}
 	inner = append(inner, plaintext...)
-	body := aead(p.options.Keys[id]).Seal(nil, nil, inner, aad(header, m))
+	body := aead(p.options.Keys[id]).Seal(nil, nil, inner, aadFor(domain, header, m))
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -146,6 +151,11 @@ func (p *Protector) Seal(ctx context.Context, m Metadata, plaintext []byte) ([]b
 // Open validates framing before key lookup and authenticates before returning any
 // plaintext. It never retries another key or interprets failure as plaintext.
 func (p *Protector) Open(ctx context.Context, m Metadata, envelope []byte) ([]byte, error) {
+	return p.open(ctx, "hypercube.job-payload\x00", m, envelope)
+}
+
+// open decrypts bytes only in the supplied authenticated protocol domain.
+func (p *Protector) open(ctx context.Context, domain string, m Metadata, envelope []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -173,7 +183,7 @@ func (p *Protector) Open(ctx context.Context, m Metadata, envelope []byte) ([]by
 	if key == nil {
 		return nil, ErrUnknownKey
 	}
-	inner, err := aead(key).Open(nil, nil, envelope[7+n:], aad(envelope[:7+n], m))
+	inner, err := aead(key).Open(nil, nil, envelope[7+n:], aadFor(domain, envelope[:7+n], m))
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -190,3 +200,16 @@ func (p *Protector) Open(ctx context.Context, m Metadata, envelope []byte) ([]by
 	copy(result, inner[1:])
 	return result, nil
 }
+
+// SealIntent encrypts a complete outbox intent, binding its scope and stable ID.
+func (p *Protector) SealIntent(ctx context.Context, scope, id string, data []byte) ([]byte, error) {
+	return p.seal(ctx, "hypercube.outbox-intent\x00", Metadata{MessageID: id, QueueName: scope, JobName: "intent-v1"}, data)
+}
+
+// OpenIntent authenticates an outbox intent independently of job payloads.
+func (p *Protector) OpenIntent(ctx context.Context, scope, id string, data []byte) ([]byte, error) {
+	return p.open(ctx, "hypercube.outbox-intent\x00", Metadata{MessageID: id, QueueName: scope, JobName: "intent-v1"}, data)
+}
+
+// aad preserves the job payload protocol associated data.
+func aad(header []byte, m Metadata) []byte { return aadFor("hypercube.job-payload\x00", header, m) }

@@ -17,7 +17,9 @@ import (
 
 // App supplies shared dependencies and operations scoped to an executing job.
 type App struct {
-	job Job
+	// dispatchTx records intent within the caller-owned transaction.
+	dispatchTx func(context.Context, database.DBTX, string, []byte, DispatchConfig) (string, error)
+	job        Job
 
 	// DB is the caller-owned shared SQL connection; it may be nil in SQL-free scopes.
 	DB *sql.DB
@@ -45,6 +47,8 @@ type App struct {
 
 // Options supplies the host application's dependencies and scoped job operations.
 type Options struct {
+	// DispatchTx records a job in the current namespace and supplied transaction.
+	DispatchTx func(context.Context, database.DBTX, string, []byte, DispatchConfig) (string, error)
 	// Storage supplies the host application's disk manager; drivers remain caller-owned.
 	Storage *storage.Manager
 	// Events is the application-owned notification client.
@@ -75,6 +79,7 @@ type Options struct {
 // NewAppForJob copies supplied dependencies and operations without creating defaults.
 func NewAppForJob(op *Options) *App {
 	return &App{
+		dispatchTx:         op.DispatchTx,
 		Dialect:            op.DatabaseDialect,
 		job:                op.Job,
 		DB:                 op.Database,

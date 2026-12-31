@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/go-co-op/gocron/v2"
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/plugin"
 	"github.com/go-hypercube/go-hypercube/scheduler"
@@ -29,6 +30,9 @@ func (app *App) forPlugin(p plugin.Plugin) *plugin.App {
 			Storage:         app.storage,
 			ValidateDispatch: func(name string, requirements job.DispatchRequirements) error {
 				return app.validateDispatch(namespace, name, requirements)
+			},
+			DispatchTx: func(ctx context.Context, tx database.DBTX, name string, data []byte, config job.DispatchConfig) (string, error) {
+				return app.dispatchTx(ctx, tx, namespace, name, data, config)
 			},
 			Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
 				return app.dispatch(ctx, namespace, name, payload, config)

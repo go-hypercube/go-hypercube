@@ -22,6 +22,8 @@ import (
 
 // App supplies shared dependencies and operations scoped to a plugin's namespace.
 type App struct {
+	// dispatchTx records intent within the caller-owned transaction.
+	dispatchTx func(context.Context, database.DBTX, string, []byte, job.DispatchConfig) (string, error)
 	// instrumentation is the optional caller-owned production observer.
 	instrumentation observe.Instrumentation
 	plugin          Plugin
@@ -57,6 +59,8 @@ type App struct {
 
 // Options supplies the host application's dependencies and scoped plugin operations.
 type Options struct {
+	// DispatchTx records a job in the current namespace and supplied transaction.
+	DispatchTx func(context.Context, database.DBTX, string, []byte, job.DispatchConfig) (string, error)
 	// Instrumentation supplies optional caller-owned production instrumentation.
 	Instrumentation observe.Instrumentation
 	// Sessions supplies the host provider, which may be nil; no replacement is created.
@@ -93,6 +97,7 @@ type Options struct {
 // NewAppForPlugin copies supplied dependencies and operations without creating defaults.
 func NewAppForPlugin(op *Options) *App {
 	return &App{
+		dispatchTx:         op.DispatchTx,
 		Dialect:            op.DatabaseDialect,
 		instrumentation:    op.Instrumentation,
 		plugin:             op.Plugin,
