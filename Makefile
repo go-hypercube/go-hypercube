@@ -18,5 +18,3 @@ lint:
 fmt:
 	@echo "Formatting using golangci-lint"
 	@golangci-lint fmt ./...
-
-# Compile Go test packages using the workflow's actual companion revisions.

@@ -134,12 +134,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-auth
-          ref: 90c726f04c637f75a9eff2c0399bbb4aba5ddbf5
+          ref: 85a275b8e439af3b3196f2b58a9267bdaf8e8d87
           path: hypercube-auth
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-ratelimiter-memory
-          ref: 23eb9223bcbbe120b3b6301537a5e91c6bd8ca53
+          ref: 5541abbc3ec7dbd4dc4906416c6ec53cc2c75fec
           path: hypercube-ratelimiter-memory
       - uses: actions/checkout@v7
         with:
@@ -149,37 +149,37 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-ratelimiter-redis
-          ref: 2f824bad42cc9e9e10cb5e7566cc870f36adb019
+          ref: ab931cf13c00438760712532ed1c6a5c3aa6ec0c
           path: hypercube-ratelimiter-redis
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-ratelimiter-valkey
-          ref: 3f1889126fc6d7b6254ca5068b35c18e8f768739
+          ref: e17b2111623e4aebf84a92fe4d6110cf812ecd51
           path: hypercube-ratelimiter-valkey
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-notification
-          ref: 261e80e518f77f3df8d79ca685b02b0fdeb06acc
+          ref: 78a6998e9179d9d71c497db256d1b1549c7acf83
           path: hypercube-notification
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-mail
-          ref: b2b0585ccd5cc18e79f2f8787e86656c599e5423
+          ref: 8539b164dbb9973fab88b2606049d04e71f0619c
           path: hypercube-mail
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-sms
-          ref: 5151e452ea03bbcb785c4ce6ba5f97671b3dea48
+          ref: 34a64f44790cb9289c6e54786c384127c9a5ab9a
           path: hypercube-sms
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-broadcast
-          ref: 93be47afe07950a97f01d01f418296870b5d0a32
+          ref: 8e807bc115d3b470fd58ae2286e5e5d5bc2940e7
           path: hypercube-broadcast
       - uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-broadcast-memory
-          ref: cd86b1a9e64d5c3f1fbe5aec479b6c12296c9eea
+          ref: a7488ff5f8245561cf06a373e34f9852340acedc
           path: hypercube-broadcast-memory
       - uses: actions/checkout@v7
         with:
@@ -579,11 +579,34 @@ jobs:
           version: latest
           working-directory: go-hypercube
 
+  telemetry:
+    name: OpenTelemetry integration
+    needs: approval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hypercube-otel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: go-hypercube
+      - uses: actions/checkout@v7
+        with:
+          repository: go-hypercube/hypercube-otel
+          ref: 5354aa846a698f8bb3e6d27e9fbbb6e5cfc5dccc
+          path: hypercube-otel
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: hypercube-otel/go.mod
+          cache-dependency-path: hypercube-otel/go.sum
+      - name: Test the current framework instrumentation API
+        run: go test -race -count=1 -timeout=5m ./...
+
   ci:
     name: CI
     # A rejected approval or skipped test job must not satisfy merge protection.
     if: ${{ always() }}
-    needs: [approval, test, auth, storage-local, storage-s3, openapi, cache-memory, cache-redis, cache-valkey, cache-sql, lint]
+    needs: [approval, test, auth, storage-local, storage-s3, openapi, cache-memory, cache-redis, cache-valkey, cache-sql, telemetry, lint]
     runs-on: ubuntu-latest
     defaults:
       run:
