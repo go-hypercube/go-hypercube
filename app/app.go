@@ -21,6 +21,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/migration"
 	"github.com/go-hypercube/go-hypercube/namespaced"
 	"github.com/go-hypercube/go-hypercube/observe"
+	"github.com/go-hypercube/go-hypercube/outbox"
 	"github.com/go-hypercube/go-hypercube/plugin"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
@@ -63,6 +64,8 @@ type App struct {
 	// payloadProtector is immutable shared payload protection.
 	payloadProtector *payload.Protector
 
+	// outbox records optional transactional delivery intent.
+	outbox    *outbox.Store
 	queue     queue.Queue
 	scheduler *scheduler.Scheduler
 
@@ -150,6 +153,7 @@ func New(op *Options) (*App, error) {
 		cache:            op.Cache,
 		logger:           op.Logger,
 		queue:            op.Queue,
+		outbox:           op.Outbox,
 		services:         container.NewServiceContainer(),
 		scheduler:        op.Scheduler,
 		sessions:         sessions,
@@ -179,6 +183,8 @@ func (app *App) Translator() *i18n.Translator { return app.translator.Load() }
 
 // Options supplies application dependencies and optional shared service overrides.
 type Options struct {
+	// Outbox optionally enables encrypted transactional job dispatch.
+	Outbox *outbox.Store
 	// Instrumentation supplies optional caller-owned production instrumentation.
 	Instrumentation observe.Instrumentation
 	// Health selects explicit readiness checks; zero enables lifecycle-only health.
@@ -210,6 +216,9 @@ type Options struct {
 // validate checks that all required dependencies are supplied and the database
 // dialect is supported.
 func (o Options) validate() error {
+	if o.Outbox != nil && (!o.Outbox.Matches(o.Database, o.DatabaseDialect) || reflectutil.IsNil(o.Queue)) {
+		return outbox.ErrInvalidOptions
+	}
 	if o.Queue != nil && reflectutil.IsNil(o.Queue) {
 		return queue.ErrQueueRequired
 	}

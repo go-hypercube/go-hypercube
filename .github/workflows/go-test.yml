@@ -625,7 +625,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: go-hypercube/hypercube-otel
-          ref: 5354aa846a698f8bb3e6d27e9fbbb6e5cfc5dccc
+          ref: 582fe1a76d75deaf0c1fca9877db485b00ec933f
           path: hypercube-otel
       - uses: actions/setup-go@v7
         with:

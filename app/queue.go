@@ -150,47 +150,13 @@ func (app *App) dispatch(ctx context.Context, namespace, jobName string, payload
 	if reflectutil.IsNil(app.queue) {
 		return errors.Join(job.ErrDispatchUnavailable, queue.ErrQueueRequired)
 	}
-	j, required, ok := app.lookupJobPolicy(namespace, jobName)
-	if !ok {
-		return fmt.Errorf("job %q not found in namespace %q: %w", jobName, namespace, job.ErrDispatchUnavailable)
+	msg, prepareErr := app.prepareDispatch(ctx, namespace, jobName, payload, config, messageID, &sensitive)
+	if prepareErr != nil {
+		return prepareErr
 	}
-
-	sensitive = required
-	if err := ctx.Err(); err != nil {
-		return errors.Join(job.ErrDispatchUnavailable, err)
-	}
-
-	visibilityTimeout := config.VisibilityTimeout
-	if visibilityTimeout == 0 {
-		visibilityTimeout = job.VisibilityTimeoutFor(j)
-	}
-	if visibilityTimeout == 0 {
-		visibilityTimeout = DefaultVisibilityTimeout
-	}
-
-	if visibilityTimeout < 0 || config.Delay < 0 {
-		return errors.Join(job.ErrDispatchUnavailable, queue.ErrInvalidArgument)
-	}
-	queueName = job.QueueNameFor(j)
+	sensitive = msg.PayloadEncoding == queue.PayloadEncodingEncrypted
+	queueName = msg.QueueName
 	action.Queue(queueName)
-	msg := &queue.Message{
-		ID:                messageID,
-		QueueName:         queueName,
-		Namespace:         namespace,
-		JobName:           jobName,
-		Delay:             config.Delay,
-		Payload:           payload,
-		VisibilityTimeout: visibilityTimeout,
-	}
-	if required {
-		protected, err := app.payloadProtector.Seal(ctx, payloadMetadata(msg), payload)
-		if err != nil {
-			return errors.Join(job.ErrDispatchUnavailable, err)
-		}
-		msg.Payload = protected
-		msg.PayloadEncoding = queue.PayloadEncodingEncrypted
-	}
-	msg.Extra = injectJobContext(ctx, app.instrumentation, msg.Extra)
 	submitted = true
 	if err := app.queue.Push(ctx, msg); err != nil {
 		return fmt.Errorf("dispatch job %q in namespace %q: %w", jobName, namespace, errors.Join(job.ErrDispatchUncertain, err))
@@ -225,4 +191,52 @@ func (app *App) validateDispatch(namespace, name string, requirements job.Dispat
 		return errors.Join(job.ErrDispatchUnavailable, queue.ErrInvalidArgument)
 	}
 	return nil
+}
+
+// prepareDispatch snapshots registration, routing and encryption before persistence.
+func (app *App) prepareDispatch(ctx context.Context, namespace, jobName string, payload []byte, config job.DispatchConfig, messageID string, sensitive *bool) (*queue.Message, error) {
+	j, required, ok := app.lookupJobPolicy(namespace, jobName)
+	if sensitive != nil {
+		*sensitive = required
+	}
+	if !ok {
+		return nil, fmt.Errorf("job %q not found in namespace %q: %w", jobName, namespace, job.ErrDispatchUnavailable)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(job.ErrDispatchUnavailable, err)
+	}
+
+	visibilityTimeout := config.VisibilityTimeout
+	if visibilityTimeout == 0 {
+		visibilityTimeout = job.VisibilityTimeoutFor(j)
+	}
+	if visibilityTimeout == 0 {
+		visibilityTimeout = DefaultVisibilityTimeout
+	}
+
+	if visibilityTimeout < 0 || config.Delay < 0 {
+		return nil, errors.Join(job.ErrDispatchUnavailable, queue.ErrInvalidArgument)
+	}
+	queueName := job.QueueNameFor(j)
+	msg := &queue.Message{
+		ID:                messageID,
+		QueueName:         queueName,
+		Namespace:         namespace,
+		JobName:           jobName,
+		Delay:             config.Delay,
+		Payload:           payload,
+		VisibilityTimeout: visibilityTimeout,
+	}
+	if required {
+		protected, err := app.payloadProtector.Seal(ctx, payloadMetadata(msg), payload)
+		if err != nil {
+			return nil, errors.Join(job.ErrDispatchUnavailable, err)
+		}
+		msg.Payload = protected
+		msg.PayloadEncoding = queue.PayloadEncodingEncrypted
+	}
+	msg.Extra = injectJobContext(ctx, app.instrumentation, msg.Extra)
+
+	return msg, nil
 }

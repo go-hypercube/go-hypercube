@@ -99,3 +99,12 @@ Run producers and workers from the same application version. SQL `Migrate`
 creates the current schema, including `payload_encoding`; it does not upgrade
 older schemas. RabbitMQ/SQS use transport version 2, independently of payload
 envelope version 1. Only the current transport version is supported.
+
+## Outbox intents
+
+`SealIntent` and `OpenIntent` reuse this keyring and envelope framing for complete
+outbox snapshots. They authenticate a separate `hypercube.outbox-intent\x00`
+domain with the same encoding byte and header construction, using the record ID
+as MessageID, application scope as QueueName, empty Namespace, and `intent-v1`
+as JobName. Job payload envelopes cannot be substituted for intent envelopes.
+Rotation and key-retention rules also apply to recoverable outbox records.

@@ -399,3 +399,11 @@ Jobs can acquire resource locks through their existing `job.App.Cache`, while
 queue delivery leases retain their existing visibility and settlement behavior.
 See [cache lock semantics and examples](cache/README.md) for scoping, retry, cleanup,
 and native gocron adapter guarantees.
+
+## Transactional job dispatch
+
+The optional [SQL outbox](outbox/README.md) records encrypted job delivery intent
+in the same transaction as business writes. Use `DispatchTx` inside
+`database.WithTx`, then run a caller-owned `RelayOutbox` worker. Recoverable
+handoff works with every queue backend; handlers must tolerate duplicates.
+See [the compiling example](examples/transactional-outbox/main.go).

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/go-co-op/gocron/v2"
+	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/queue"
 	"github.com/go-hypercube/go-hypercube/scheduler"
@@ -25,6 +26,9 @@ func (app *App) forJob(j job.Job, msg *queue.Message, extendVisibility func(cont
 		Container:        app.services,
 		Storage:          app.storage,
 		ExtendVisibility: extendVisibility,
+		DispatchTx: func(ctx context.Context, tx database.DBTX, name string, data []byte, config job.DispatchConfig) (string, error) {
+			return app.dispatchTx(ctx, tx, namespace, name, data, config)
+		},
 		Dispatch: func(ctx context.Context, name string, payload []byte, config job.DispatchConfig) error {
 			return app.dispatch(ctx, namespace, name, payload, config)
 		},
