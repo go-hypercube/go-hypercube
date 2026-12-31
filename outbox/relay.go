@@ -11,13 +11,18 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/event"
+	"github.com/go-hypercube/go-hypercube/internal/jobcontext"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
 	"github.com/go-hypercube/go-hypercube/job/payload"
+	"github.com/go-hypercube/go-hypercube/observe"
 	"github.com/go-hypercube/go-hypercube/queue"
 )
 
 // RelayOptions bounds relay concurrency, waiting, and recoverable delivery attempts.
 type RelayOptions struct {
+	// Observer receives detached confirmed transitions and must return promptly. Panics are isolated.
+	Observer func(context.Context, Notification)
 	// Concurrency defaults to one consumer, each owning at most one record.
 	Concurrency int
 	// PollInterval defaults to one second between empty claims or claim failures.
@@ -65,6 +70,8 @@ func (o *RelayOptions) defaults() error {
 	if o.ErrorHandler == nil {
 		o.ErrorHandler = func(err error) { slog.Error("outbox relay failure", "err", err) }
 	}
+	original := o.ErrorHandler
+	o.ErrorHandler = func(err error) { defer func() { _ = recover() }(); original(err) }
 	return nil
 }
 
@@ -97,6 +104,7 @@ func (s *Store) Relay(ctx context.Context, target queue.Queue, options RelayOpti
 			for ctx.Err() == nil {
 				c, err := s.claim(ctx, options)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
+					notify(ctx, options.Observer, Notification{Operation: event.Operation{ID: rand.Text(), Action: "relay", Status: event.Failed}, Scope: s.scope, Phase: "claim_failed", Reason: "claim_failed"})
 					options.ErrorHandler(err)
 				}
 				if err != nil {
@@ -150,6 +158,31 @@ func (s *Store) claim(parent context.Context, o RelayOptions) (claim, error) {
 // deliver attempts one handoff; every path retains recoverable intent until acceptance.
 func (s *Store) deliver(ctx context.Context, target queue.Queue, c claim, o RelayOptions) {
 	state, reason := "pending", "enqueue_uncertain"
+	started := time.Now()
+	n := Notification{Operation: event.Operation{ID: rand.Text(), Action: "relay", Status: event.Started}, Phase: "claimed", Scope: s.scope, MessageID: c.publicID, Attempt: c.attempts}
+	parent := event.ActivityFrom(ctx)
+	root := parent.RootID
+	if root == "" {
+		root = n.ID
+	}
+	ctx = event.WithActivity(ctx, event.Activity{ID: n.ID, ParentID: parent.ID, RootID: root})
+	notify(ctx, o.Observer, n)
+	ctx, production := observe.Start(ctx, observe.FromContext(ctx), observe.Operation{Component: "outbox", Name: "deliver", Kind: observe.KindInternal})
+	emit := func(phase string, status event.Status) {
+		n.Phase = phase
+		n.Status = status
+		n.Duration = time.Since(started)
+		n.Reason = reason
+		notify(ctx, o.Observer, n)
+		if production != nil {
+			outcome := observe.OutcomeSuccess
+			if status == event.Failed {
+				outcome = observe.OutcomeError
+			}
+			production.Event(observe.Stage{Name: phase, Outcome: outcome, ErrorClass: reason, Duration: n.Duration})
+		}
+	}
+
 	defer func() {
 		if recover() != nil {
 			state, reason = "pending", "relay_panic"
@@ -158,6 +191,33 @@ func (s *Store) deliver(ctx context.Context, target queue.Queue, c claim, o Rela
 		defer cancel()
 		if err := s.settle(settle, c, state, reason, backoff(c.attempts, o)); err != nil {
 			o.ErrorHandler(err)
+			reason = "settlement_failed"
+			phase := "settlement_failed"
+			if errors.Is(err, ErrLeaseLost) {
+				reason = "lease_lost"
+				phase = reason
+			}
+			emit(phase, event.Failed)
+		} else {
+			n.RetryDelay = 0
+			phase := state
+			status := event.Completed
+			if state == "pending" {
+				phase = "retry_scheduled"
+				status = event.Failed
+				n.RetryDelay = backoff(c.attempts, o)
+			}
+			if state == "blocked" {
+				status = event.Failed
+			}
+			emit(phase, status)
+		}
+		if production != nil {
+			outcome := observe.OutcomeSuccess
+			if n.Status == event.Failed {
+				outcome = observe.OutcomeError
+			}
+			production.End(observe.Result{Outcome: outcome, ErrorClass: reason})
 		}
 	}()
 	if ctx.Err() != nil {
@@ -189,11 +249,35 @@ func (s *Store) deliver(ctx context.Context, target queue.Queue, c claim, o Rela
 		o.ErrorHandler(ErrInvalidIntent)
 		return
 	}
+	n.Namespace = snapshot.Message.Namespace
+	n.JobName = snapshot.Message.JobName
+	n.QueueName = snapshot.Message.QueueName
+	instrumentation := observe.FromContext(ctx)
+	ctx = jobcontext.Extract(ctx, instrumentation, snapshot.Message.Extra)
+	var publishing observe.Scope
+	ctx, publishing = observe.Start(ctx, instrumentation, observe.Operation{Component: "outbox", Name: "publish", Kind: observe.KindProducer, Namespace: n.Namespace, Queue: n.QueueName})
+	publishDone := false
+	defer func() {
+		if !publishDone {
+			publishing.End(observe.Result{Outcome: observe.OutcomeError, ErrorClass: "panic"})
+		}
+	}()
 	publish, cancel := context.WithTimeout(ctx, o.PublishTimeout)
 	defer cancel()
 	err = target.Push(publish, snapshot.Message)
+	outcome := observe.OutcomeSuccess
+	if err != nil && !duplicate(err, snapshot.Message) {
+		outcome = observe.OutcomeError
+	}
+	errorClass := ""
+	if outcome == observe.OutcomeError {
+		errorClass = observe.Classify(err)
+	}
+	publishing.End(observe.Result{Outcome: outcome, ErrorClass: errorClass})
+	publishDone = true
 	if err == nil || duplicate(err, snapshot.Message) {
 		state, reason = "sent", ""
+		emit("accepted", event.Started)
 		return
 	}
 	var batch *queue.BatchError

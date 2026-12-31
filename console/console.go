@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/app"
+	"github.com/go-hypercube/go-hypercube/outbox"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/go-hypercube/go-hypercube/web"
 )
@@ -52,6 +53,9 @@ type request struct {
 	force                                     bool
 	steps                                     int
 	worker                                    app.WorkerOptions
+	relay                                     outbox.RelayOptions
+	olderThan                                 time.Duration
+	limit                                     int
 	timeout                                   time.Duration
 }
 
@@ -132,7 +136,7 @@ func Run(ctx context.Context, args []string, options Options) (err error) {
 	if err = a.App.Setup(ctx); err != nil {
 		return err
 	}
-	boot := r.command == "worker" || r.command == "schedule" || (r.command == "seed" && r.action == "run") || (r.command == "command" && r.action == "run")
+	boot := (r.command == "outbox" && r.action == "relay") || r.command == "worker" || r.command == "schedule" || (r.command == "seed" && r.action == "run") || (r.command == "command" && r.action == "run")
 	if boot {
 		if err = a.App.Boot(ctx); err != nil {
 			return err
@@ -202,6 +206,41 @@ func Run(ctx context.Context, args []string, options Options) (err error) {
 			return a.App.RunSeedersForNamespace(ctx, r.namespace, r.force)
 		}
 		return a.App.SeedAll(ctx, r.force)
+	case "outbox":
+		store := a.App.Outbox()
+		if store == nil {
+			return outbox.ErrUnavailable
+		}
+		switch r.action {
+		case "relay":
+			return a.App.RelayOutbox(ctx, r.relay)
+		case "status":
+			if r.name != "" {
+				record, err := store.Lookup(ctx, r.name)
+				if err != nil {
+					return err
+				}
+				return output(options.Stdout, r.json, record)
+			}
+			stats, err := store.Stats(ctx)
+			if err != nil {
+				return err
+			}
+			return output(options.Stdout, r.json, stats)
+		case "retry":
+			if err := store.Retry(ctx, r.name); err != nil {
+				return err
+			}
+			_, err := fmt.Fprintln(options.Stdout, "Retry scheduled:", r.name)
+			return err
+		case "prune":
+			n, err := store.PruneSent(ctx, time.Now().Add(-r.olderThan), r.limit)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(options.Stdout, "Pruned:", n)
+			return err
+		}
 	case "worker":
 		return a.App.Worker(ctx, r.worker)
 	case "command":
@@ -257,7 +296,7 @@ type (
 // parse validates the entire invocation without invoking application code.
 func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		_, err := fmt.Fprintln(out, "Commands: serve, migrate [up|status|rollback|down], seed [run|status], worker, routes, command [list|run], schedule [list|run]")
+		_, err := fmt.Fprintln(out, "Commands: outbox [relay|status|retry|prune], serve, migrate [up|status|rollback|down], seed [run|status], worker, routes, command [list|run], schedule [list|run]")
 		return nil, err
 	}
 	r := &request{command: args[0], steps: 1}
@@ -270,6 +309,8 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 		r.action = "run"
 	case "command", "schedule":
 		r.action = "list"
+	case "outbox":
+		r.action = "status"
 	default:
 		return nil, fmt.Errorf("%w: unknown command %q", ErrUsage, r.command)
 	}
@@ -277,7 +318,7 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 		r.action = args[0]
 		args = args[1:]
 	}
-	valid := map[string][]string{"migrate": {"up", "status", "rollback", "down"}, "seed": {"run", "status"}, "command": {"list", "run"}, "schedule": {"list", "run"}}
+	valid := map[string][]string{"outbox": {"relay", "status", "retry", "prune"}, "migrate": {"up", "status", "rollback", "down"}, "seed": {"run", "status"}, "command": {"list", "run"}, "schedule": {"list", "run"}}
 	if choices, ok := valid[r.command]; ok {
 		found := false
 		for _, v := range choices {
@@ -302,6 +343,22 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 	f.SetOutput(diagnostics)
 	if r.command == "serve" {
 		f.StringVar(&r.address, "addr", "", "HTTP listen address override")
+	}
+	if r.command == "outbox" {
+		if r.action == "status" {
+			f.StringVar(&r.name, "id", "", "record ID")
+		}
+		if r.action == "relay" {
+			f.IntVar(&r.relay.Concurrency, "concurrency", 1, "concurrent consumers")
+			f.DurationVar(&r.relay.PublishTimeout, "publish-timeout", 10*time.Second, "publish timeout")
+			f.DurationVar(&r.relay.StorageTimeout, "storage-timeout", 5*time.Second, "SQL timeout")
+			f.DurationVar(&r.relay.LeaseDuration, "lease-duration", 30*time.Second, "claim lease")
+		}
+		if r.action == "prune" {
+			f.DurationVar(&r.olderThan, "older-than", 168*time.Hour, "sent record retention")
+			f.IntVar(&r.limit, "limit", 256, "maximum deletions")
+			f.BoolVar(&r.force, "force", false, "confirm sent-record deletion")
+		}
 	}
 	f.DurationVar(&r.timeout, "timeout", 0, "overall execution deadline (zero disables)")
 	if r.command == "migrate" || r.command == "seed" || r.command == "command" {
@@ -330,6 +387,21 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 		return nil, fmt.Errorf("%w: %v", ErrUsage, e)
 	}
 	r.args = f.Args()
+	if r.command == "outbox" {
+		if r.action == "retry" {
+			if len(r.args) != 1 || r.args[0] == "" {
+				return nil, fmt.Errorf("%w: retry requires one ID", ErrUsage)
+			}
+			r.name = r.args[0]
+			r.args = nil
+		}
+		if r.action == "prune" && (!r.force || r.limit <= 0 || r.olderThan <= 0) {
+			return nil, fmt.Errorf("%w: positive pruning limits and --force required", ErrUsage)
+		}
+		if r.action == "relay" && (r.relay.Concurrency <= 0 || r.relay.PublishTimeout <= 0 || r.relay.StorageTimeout <= 0 || r.relay.LeaseDuration <= r.relay.PublishTimeout || (r.relay.LeaseDuration-r.relay.PublishTimeout)/2 <= r.relay.StorageTimeout) {
+			return nil, fmt.Errorf("%w: invalid relay budgets", ErrUsage)
+		}
+	}
 	if len(r.args) > 0 && (r.command != "command" || r.action != "run") {
 		return nil, fmt.Errorf("%w: unexpected positional arguments", ErrUsage)
 	}
@@ -355,6 +427,12 @@ func output(w io.Writer, asJSON bool, value any) error {
 	var buffer bytes.Buffer
 	t := tabwriter.NewWriter(&buffer, 0, 4, 2, ' ', 0)
 	switch rows := value.(type) {
+	case outbox.Record:
+		_, _ = fmt.Fprintln(t, "ID\tSTATE\tATTEMPTS\tREASON")
+		_, _ = fmt.Fprintf(t, "%s\t%s\t%d\t%s\n", rows.ID, rows.State, rows.Attempts, rows.Reason)
+	case outbox.Stats:
+		_, _ = fmt.Fprintln(t, "PENDING\tLEASED\tBLOCKED\tSENT\tOLDEST UNSENT")
+		_, _ = fmt.Fprintf(t, "%d\t%d\t%d\t%d\t%v\n", rows.Pending, rows.Leased, rows.Blocked, rows.Sent, rows.OldestPending)
 	case []web.RouteInfo:
 		_, _ = fmt.Fprintln(t, "METHOD\tPATH\tNAME\tSOURCE\tAPI")
 		for _, r := range rows {

@@ -4,7 +4,7 @@
   const base = location.pathname.replace(/\/$/, '');
   // The bare-prefix document uses explicit asset paths so both mount forms work.
   const params = new URLSearchParams(location.search);
-  const categories = ['all','requests','jobs','schedule','errors','logs','queries','cache','http','mail','sms','notifications','auth','authorization','commands','migrations','seeders','views','framework','events','custom'];
+  const categories = ['all','requests','jobs','outbox','schedule','errors','logs','queries','cache','http','mail','sms','notifications','auth','authorization','commands','migrations','seeders','views','framework','events','custom'];
   const category = params.get('category') || 'all';
   let paused = false, busy = false, next = '', relatedNext = '', relatedBy = 'root';
   const entryID = params.get('entry');

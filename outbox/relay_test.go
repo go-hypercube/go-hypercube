@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/database"
+	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/job/payload"
 	"github.com/go-hypercube/go-hypercube/queue"
 	_ "github.com/go-sql-driver/mysql"
@@ -352,4 +353,68 @@ func TestSafeDiagnosticsAndPanic(t *testing.T) {
 			require.NotContains(t, r.Reason, "PRIVATE")
 		})
 	}
+}
+
+// TestNotificationsFollowSettlement distinguishes acceptance from durable sent state.
+func TestNotificationsFollowSettlement(t *testing.T) {
+	s, db := testStore(t)
+	put(t, s, db, "events")
+	o := relayOptions(t)
+	var phases []string
+	o.Observer = func(ctx context.Context, n Notification) {
+		phases = append(phases, n.Phase)
+		require.Equal(t, "events", n.MessageID)
+		require.NotEmpty(t, n.ID)
+		if n.Phase == "accepted" {
+			r, err := s.Lookup(ctx, n.MessageID)
+			require.NoError(t, err)
+			require.Equal(t, "leased", r.State)
+		}
+		if n.Phase == "sent" {
+			r, err := s.Lookup(ctx, n.MessageID)
+			require.NoError(t, err)
+			require.Equal(t, "sent", r.State)
+		}
+	}
+	c, err := s.claim(t.Context(), o)
+	require.NoError(t, err)
+	s.deliver(t.Context(), pushQueue{push: func(context.Context, *queue.Message) error { return nil }}, c, o)
+	require.Equal(t, []string{"claimed", "accepted", "sent"}, phases)
+}
+
+// TestObserverPanicCannotChangeDelivery protects state from diagnostic callbacks.
+func TestObserverPanicCannotChangeDelivery(t *testing.T) {
+	s, db := testStore(t)
+	put(t, s, db, "observer")
+	o := relayOptions(t)
+	o.Observer = func(context.Context, Notification) { panic("PRIVATE") }
+	c, err := s.claim(t.Context(), o)
+	require.NoError(t, err)
+	s.deliver(t.Context(), pushQueue{push: func(context.Context, *queue.Message) error { return nil }}, c, o)
+	r, err := s.Lookup(t.Context(), "observer")
+	require.NoError(t, err)
+	require.Equal(t, "sent", r.State)
+}
+
+// TestBlockedAttemptIdentity covers failure correlation before any intent can be decoded.
+func TestBlockedAttemptIdentity(t *testing.T) {
+	s, db := testStore(t)
+	put(t, s, db, "bad")
+	_, err := db.ExecContext(t.Context(), `UPDATE hypercube_outbox SET intent=?`, []byte("bad"))
+	require.NoError(t, err)
+	ctx := event.WithActivity(t.Context(), event.Activity{ID: "relay", RootID: "relay"})
+	o := relayOptions(t)
+	var blocked bool
+	o.Observer = func(ctx context.Context, n Notification) {
+		require.Equal(t, n.ID, event.ActivityFrom(ctx).ID)
+		require.Equal(t, "relay", event.ActivityFrom(ctx).ParentID)
+		if n.Phase == "blocked" {
+			blocked = true
+			require.Equal(t, "invalid_intent", n.Error)
+		}
+	}
+	c, err := s.claim(ctx, o)
+	require.NoError(t, err)
+	s.deliver(ctx, pushQueue{push: func(context.Context, *queue.Message) error { t.Fatal("invalid publish"); return nil }}, c, o)
+	require.True(t, blocked)
 }

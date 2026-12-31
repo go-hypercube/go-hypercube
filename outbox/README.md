@@ -82,3 +82,40 @@ Run `make fmt`, `make test`, `make lint`, and
 `go test -race -count=1 -timeout=5m ./...`. Set `POSTGRES_DSN` and `MYSQL_DSN` using
 the root README's test-service configuration to run `TestLiveOutbox` alongside
 SQLite tests. Live tests use unique scopes and clean up only their own rows.
+
+## Inspect, production telemetry, and console
+
+`DispatchTx` emits `recording` and `recorded_uncommitted` observations. Completion
+means insertion inside the caller's transaction, even when that transaction later
+rolls back. No commit or enqueue event is inferred from insertion success.
+
+`RelayOutbox` emits detached notifications for each claim, acceptance and confirmed
+settlement. `accepted` means queue acknowledgement; `sent`, `retry_scheduled`, and
+`blocked` require a successful SQL state transition. Lost leases and failed
+settlements emit failure observations instead. Inspect's Outbox category links
+these stages with existing job deliveries using the stable message ID. Attempt
+activities are distinct, including corrupt or unreadable records. Inspect remains
+read-only. Observer failures cannot change delivery results.
+
+The optional relay Observer and existing ErrorHandler run concurrently and must
+return promptly. App-managed relays publish events and log safe contextual failure
+metadata; custom callbacks retain responsibility for their own logging. Production
+instrumentation records recording, relay and publish operations without putting
+message IDs in metric labels. The telemetry adapter's ObserveOutbox callback adds
+bounded backlog/age collection, and its Close releases the registration.
+
+Console operations use the configured store only:
+
+```
+hypercube outbox relay --concurrency 2
+hypercube outbox status --json
+hypercube outbox status --id MESSAGE_ID
+hypercube outbox retry MESSAGE_ID
+hypercube outbox prune --older-than 168h --limit 256 --force
+```
+
+Status, retry and prune do not run plugin Boot hooks. Relay boots the application
+and joins its consumers before normal console resource cleanup. Configure a
+positive `--timeout` for bounded administrative execution. Schema creation remains
+an explicit infrastructure migration. The separate `worker` command consumes jobs;
+it does not start the relay.

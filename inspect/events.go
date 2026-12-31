@@ -10,6 +10,7 @@ import (
 	"github.com/go-hypercube/go-hypercube/event"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/migration"
+	"github.com/go-hypercube/go-hypercube/outbox"
 	"github.com/go-hypercube/go-hypercube/plugin"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/go-hypercube/go-hypercube/seeder"
@@ -54,6 +55,12 @@ func builtin(e event.Envelope) Observation {
 		return operationObservation(v.Operation, "framework", "worker "+v.QueueName)
 	case app.WorkerErrorEvent:
 		return Observation{Category: "errors", Title: "worker " + v.QueueName, Status: "failed", Error: v.Error}
+	case outbox.Notification:
+		o := operationObservation(v.Operation, "outbox", v.Action)
+		o.MessageID = v.MessageID
+		o.Phase = v.Phase
+		o.Data = map[string]string{"scope": v.Scope, "attempt": strconv.FormatInt(v.Attempt, 10), "reason": v.Reason, "queue": v.QueueName, "namespace": v.Namespace, "job": v.JobName, "retry_delay": v.RetryDelay.String()}
+		return o
 	case job.DispatchEvent:
 		o := operationObservation(v.Operation, "jobs", "dispatch "+v.Namespace+" "+v.JobName)
 		o.MessageID = v.MessageID

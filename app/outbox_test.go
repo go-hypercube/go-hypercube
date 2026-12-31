@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/go-hypercube/go-hypercube/event"
+
 	"github.com/go-hypercube/go-hypercube/database"
 	"github.com/go-hypercube/go-hypercube/job"
 	"github.com/go-hypercube/go-hypercube/outbox"
@@ -17,6 +19,14 @@ import (
 // TestTransactionalDispatch preserves namespace, atomicity and queue-free recording.
 func TestTransactionalDispatch(t *testing.T) {
 	a, _ := newMockApp(t, "")
+	notifications := make(chan outbox.Notification, 64)
+	_, errObserve := a.Events().Observe(event.ListenerOptions{Name: "outbox-recording"}, func(_ context.Context, e event.Envelope) error {
+		if n, ok := e.Data.(outbox.Notification); ok {
+			notifications <- n
+		}
+		return nil
+	})
+	require.NoError(t, errObserve)
 	q := &dispatchQueue{}
 	a.queue = q
 	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "app.db"))
@@ -58,4 +68,36 @@ func TestTransactionalDispatch(t *testing.T) {
 		return err
 	})
 	require.ErrorIs(t, err, job.ErrDispatchUnavailable)
+	require.NoError(t, a.Shutdown(t.Context()))
+	close(notifications)
+	recorded := 0
+	for n := range notifications {
+		require.NotEqual(t, "committed", n.Phase)
+		require.NotEqual(t, "sent", n.Phase)
+		if n.Phase == "recorded_uncommitted" {
+			recorded++
+		}
+	}
+	require.Equal(t, 2, recorded)
+}
+
+// TestRecordingFailureKeepsCorrelation labels recording as provisional and retains identity on errors.
+func TestRecordingFailureKeepsCorrelation(t *testing.T) {
+	a, _ := newMockApp(t, "")
+	events := make(chan outbox.Notification, 4)
+	_, err := a.Events().Observe(event.ListenerOptions{Name: "outbox-test"}, func(_ context.Context, e event.Envelope) error {
+		if n, ok := e.Data.(outbox.Notification); ok {
+			events <- n
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	_, err = a.DispatchTx(t.Context(), nil, "missing", nil, job.DispatchConfig{})
+	require.ErrorIs(t, err, outbox.ErrUnavailable)
+	require.NoError(t, a.Shutdown(t.Context()))
+	first, last := <-events, <-events
+	require.NotEmpty(t, first.MessageID)
+	require.Equal(t, first.MessageID, last.MessageID)
+	require.Equal(t, "recording", first.Phase)
+	require.Equal(t, "record_failed", last.Phase)
 }
