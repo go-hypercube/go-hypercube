@@ -216,12 +216,12 @@ func (s *Server) prepare(ctx context.Context) (http.Handler, error) {
 		}
 		h := s.endpoint(chain(r.handler, middleware), r.router.api)
 		if !r.router.api {
-			h = s.loadSession(csrf.Protect(s.config.CSRFKey,
+			h = s.rotateCSRFCookie(s.loadSession(csrf.Protect(s.config.CSRFKey,
 				csrf.Secure(!s.config.Development), csrf.Path("/"), csrf.SameSite(csrf.SameSiteLaxMode), csrf.FieldName("_token"),
 				csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					s.render(s.newContext(w, r, false), AbortLocalized(403, i18n.Message{ID: "web.invalid_csrf_token"}))
 				})),
-			)(h))
+			)(h)))
 		}
 		if err = register(mux, pattern, h); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.router.source, err)

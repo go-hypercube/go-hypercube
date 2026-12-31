@@ -407,3 +407,7 @@ in the same transaction as business writes. Use `DispatchTx` inside
 `database.WithTx`, then run a caller-owned `RelayOutbox` worker. Recoverable
 handoff works with every queue backend; handlers must tolerate duplicates.
 See [the compiling example](examples/transactional-outbox/main.go).
+
+Application encryption and signing can share one persistent `APP_KEY` master
+through purpose-separated derived keys. See [master keys and rotation](appkey/README.md)
+for current/previous configuration, rolling deployment and retirement procedures.

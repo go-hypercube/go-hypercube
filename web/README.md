@@ -480,3 +480,13 @@ The optional `hypercube-openapi` companion provides typed handlers and OpenAPI
 3.1 documents using these hooks. Its pinned compatibility job runs in the main
 Go test workflow, using the same approval policy and final CI check as the other
 integration jobs.
+
+### Application master keys
+
+Use `config.AppKeys(values)`, derive the `csrf` purpose and pass the set with
+`web.WithCSRFKeys(keys)`. Retained-key cookies are authenticated with Gorilla
+securecookie and re-signed under the current key without changing the underlying
+CSRF token. Existing forms keep working; normal request-token and origin checks
+still apply. Old keys must remain through the cookie lifetime (12 hours after the
+last old-key writer stops). `WithCSRFKey` remains available for explicit low-level
+injection and clears any previously selected rotating set.

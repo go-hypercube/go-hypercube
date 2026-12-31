@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-hypercube/go-hypercube/app"
+	"github.com/go-hypercube/go-hypercube/cmd"
 	"github.com/go-hypercube/go-hypercube/outbox"
 	"github.com/go-hypercube/go-hypercube/scheduler"
 	"github.com/go-hypercube/go-hypercube/web"
@@ -54,6 +55,7 @@ type request struct {
 	steps                                     int
 	worker                                    app.WorkerOptions
 	relay                                     outbox.RelayOptions
+	reencrypt                                 outbox.ReencryptOptions
 	olderThan                                 time.Duration
 	limit                                     int
 	timeout                                   time.Duration
@@ -137,6 +139,16 @@ func Run(ctx context.Context, args []string, options Options) (err error) {
 		return err
 	}
 	boot := (r.command == "outbox" && r.action == "relay") || r.command == "worker" || r.command == "schedule" || (r.command == "seed" && r.action == "run") || (r.command == "command" && r.action == "run")
+	if r.command == "command" && r.action == "run" {
+		for _, c := range a.App.Commands() {
+			if c.Namespace == r.namespace && c.Item.Name() == r.name {
+				if policy, ok := c.Item.(cmd.BootPolicy); ok {
+					boot = policy.RequiresBoot()
+				}
+				break
+			}
+		}
+	}
 	if boot {
 		if err = a.App.Boot(ctx); err != nil {
 			return err
@@ -212,6 +224,12 @@ func Run(ctx context.Context, args []string, options Options) (err error) {
 			return outbox.ErrUnavailable
 		}
 		switch r.action {
+		case "reencrypt":
+			report, e := a.App.ReencryptOutbox(ctx, r.reencrypt)
+			if writeErr := json.NewEncoder(options.Stdout).Encode(report); writeErr != nil {
+				return errors.Join(e, writeErr)
+			}
+			return e
 		case "relay":
 			return a.App.RelayOutbox(ctx, r.relay)
 		case "status":
@@ -255,6 +273,9 @@ func Run(ctx context.Context, args []string, options Options) (err error) {
 		}
 		result, e := a.App.RunCommand(ctx, r.namespace, r.name, r.args...)
 		if e != nil {
+			if _, safe := result.(cmd.PartialResult); safe {
+				return errors.Join(e, json.NewEncoder(options.Stdout).Encode(result))
+			}
 			return e
 		}
 		if result == nil {
@@ -296,7 +317,7 @@ type (
 // parse validates the entire invocation without invoking application code.
 func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		_, err := fmt.Fprintln(out, "Commands: outbox [relay|status|retry|prune], serve, migrate [up|status|rollback|down], seed [run|status], worker, routes, command [list|run], schedule [list|run]")
+		_, err := fmt.Fprintln(out, "Commands: outbox [relay|status|retry|prune|reencrypt], serve, migrate [up|status|rollback|down], seed [run|status], worker, routes, command [list|run], schedule [list|run]")
 		return nil, err
 	}
 	r := &request{command: args[0], steps: 1}
@@ -318,7 +339,7 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 		r.action = args[0]
 		args = args[1:]
 	}
-	valid := map[string][]string{"outbox": {"relay", "status", "retry", "prune"}, "migrate": {"up", "status", "rollback", "down"}, "seed": {"run", "status"}, "command": {"list", "run"}, "schedule": {"list", "run"}}
+	valid := map[string][]string{"outbox": {"relay", "status", "retry", "prune", "reencrypt"}, "migrate": {"up", "status", "rollback", "down"}, "seed": {"run", "status"}, "command": {"list", "run"}, "schedule": {"list", "run"}}
 	if choices, ok := valid[r.command]; ok {
 		found := false
 		for _, v := range choices {
@@ -345,6 +366,11 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 		f.StringVar(&r.address, "addr", "", "HTTP listen address override")
 	}
 	if r.command == "outbox" {
+		if r.action == "reencrypt" {
+			f.BoolVar(&r.reencrypt.DryRun, "dry-run", false, "report without writes")
+			f.IntVar(&r.reencrypt.BatchSize, "batch-size", 100, "records per batch (1-1000)")
+			r.timeout = 2 * time.Minute
+		}
 		if r.action == "status" {
 			f.StringVar(&r.name, "id", "", "record ID")
 		}
@@ -360,7 +386,7 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 			f.BoolVar(&r.force, "force", false, "confirm sent-record deletion")
 		}
 	}
-	f.DurationVar(&r.timeout, "timeout", 0, "overall execution deadline (zero disables)")
+	f.DurationVar(&r.timeout, "timeout", r.timeout, "overall execution deadline (zero disables)")
 	if r.command == "migrate" || r.command == "seed" || r.command == "command" {
 		f.StringVar(&r.namespace, "namespace", "", "registration namespace")
 	}
@@ -388,6 +414,9 @@ func parse(args []string, out, diagnostics io.Writer) (*request, error) {
 	}
 	r.args = f.Args()
 	if r.command == "outbox" {
+		if r.action == "reencrypt" && (r.reencrypt.BatchSize < 1 || r.reencrypt.BatchSize > 1000) {
+			return nil, fmt.Errorf("%w: batch size must be 1-1000", ErrUsage)
+		}
 		if r.action == "retry" {
 			if len(r.args) != 1 || r.args[0] == "" {
 				return nil, fmt.Errorf("%w: retry requires one ID", ErrUsage)

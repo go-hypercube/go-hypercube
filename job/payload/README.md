@@ -108,3 +108,11 @@ domain with the same encoding byte and header construction, using the record ID
 as MessageID, application scope as QueueName, empty Namespace, and `intent-v1`
 as JobName. Job payload envelopes cannot be substituted for intent envelopes.
 Rotation and key-retention rules also apply to recoverable outbox records.
+
+## Application master keys
+
+Prefer `config.AppKeys(values)`, `Ring.Derive("job-payload")` and
+`payload.FromKeys(keys, requireAll)` for application-owned configuration. Retain
+previous masters with `APP_PREVIOUS_KEYS`. Outbox intents use their own derived
+`outbox-intent` protector. Queue delivery does not re-encrypt retained messages;
+keep their old keys through pending, retry, dead-letter and backup lifetimes.

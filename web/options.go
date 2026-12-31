@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/appkey"
 	"github.com/go-hypercube/go-hypercube/internal/reflectutil"
 	"github.com/go-hypercube/go-hypercube/session"
 	jsoncodec "github.com/go-hypercube/go-hypercube/web/codec/json"
@@ -23,8 +24,10 @@ type Options struct {
 	MaxBodyBytes                                                               int64
 	SessionCookie                                                              string
 	// Sessions overrides the application session provider for browser routes.
-	Sessions    *session.Provider
-	CSRFKey     []byte
+	Sessions *session.Provider
+	CSRFKey  []byte
+	// CSRFKeys supplies immutable purpose keys for graceful rotation.
+	CSRFKeys    appkey.Set
 	Development bool
 	Templates   fs.FS
 	// JSONCodec handles JSON binding, response helpers, and framework errors.
@@ -70,7 +73,7 @@ func WithAddress(addr string) Option { return func(o *Options) { o.Address = add
 // WithCSRFKey sets the raw 32-byte authentication key required for browser routes.
 // The key is copied when the option is applied during preparation.
 func WithCSRFKey(key []byte) Option {
-	return func(o *Options) { o.CSRFKey = append([]byte(nil), key...) }
+	return func(o *Options) { o.CSRFKey = append([]byte(nil), key...); o.CSRFKeys = appkey.Set{} }
 }
 
 // WithDevelopment allows local HTTP requests by disabling Secure on session and

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-hypercube/go-hypercube/appkey"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
@@ -51,6 +52,8 @@ func (RandomTokens) Validate(ctx context.Context, token string) error {
 type JWTTokens struct {
 	// secret is a private copy of the signing key.
 	secret []byte
+	// keys holds optional rotating purpose keys.
+	keys appkey.Set
 	// issuer and audience constrain where tokens may be used.
 	issuer, audience string
 }
@@ -61,7 +64,7 @@ func NewJWTTokens(secret []byte, issuer, audience string) (*JWTTokens, error) {
 	if len(secret) < 32 || issuer == "" || audience == "" {
 		return nil, fmt.Errorf("%w: JWT key, issuer and audience required", ErrInvalidOptions)
 	}
-	return &JWTTokens{append([]byte(nil), secret...), issuer, audience}, nil
+	return &JWTTokens{secret: append([]byte(nil), secret...), issuer: issuer, audience: audience}, nil
 }
 
 // Generate signs a unique credential with an absolute expiry.
@@ -70,7 +73,11 @@ func (j *JWTTokens) Generate(ctx context.Context, expiry time.Time) (string, err
 	if err != nil {
 		return "", err
 	}
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: j.secret}, (&jose.SignerOptions{}).WithType("hypercube-session+jwt"))
+	secret := j.secret
+	if j.keys.Valid() {
+		secret, _ = j.keys.Key(j.keys.ActiveID())
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: secret}, (&jose.SignerOptions{}).WithType("hypercube-session+jwt").WithHeader("kid", j.keys.ActiveID()))
 	if err != nil {
 		return "", err
 	}
@@ -90,7 +97,15 @@ func (j *JWTTokens) Validate(ctx context.Context, token string) error {
 		return ErrInvalidToken
 	}
 	var claims jwt.Claims
-	if err = parsed.Claims(j.secret, &claims); err != nil {
+	secret := j.secret
+	if j.keys.Valid() {
+		var ok bool
+		secret, ok = j.keys.Key(parsed.Headers[0].KeyID)
+		if !ok {
+			return ErrInvalidToken
+		}
+	}
+	if err = parsed.Claims(secret, &claims); err != nil {
 		return ErrInvalidToken
 	}
 	if claims.ID == "" || claims.Expiry == nil || claims.IssuedAt == nil {
@@ -100,4 +115,12 @@ func (j *JWTTokens) Validate(ctx context.Context, token string) error {
 		return ErrInvalidToken
 	}
 	return nil
+}
+
+// NewJWTKeyTokens constructs JWTs with active-key signing and identified retained-key verification.
+func NewJWTKeyTokens(keys appkey.Set, issuer, audience string) (*JWTTokens, error) {
+	if !keys.Valid() || issuer == "" || audience == "" {
+		return nil, ErrInvalidOptions
+	}
+	return &JWTTokens{keys: keys, issuer: issuer, audience: audience}, nil
 }

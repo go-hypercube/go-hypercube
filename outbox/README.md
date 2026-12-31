@@ -75,7 +75,7 @@ batches. Schedule explicit cleanup (for example, retaining seven days); pending,
 leased and blocked records are never eligible. There is no automatic cleanup.
 
 See the compiling example in `examples/transactional-outbox`. Supply a persistent
-32-byte `OUTBOX_KEY`; its memory queue is demonstration-only and not durable.
+Base64-encoded 32-byte `APP_KEY`; its memory queue is demonstration-only and not durable.
 Production delivery durability depends on SQL and queue persistence settings.
 
 Run `make fmt`, `make test`, `make lint`, and
@@ -119,3 +119,26 @@ and joins its consumers before normal console resource cleanup. Configure a
 positive `--timeout` for bounded administrative execution. Schema creation remains
 an explicit infrastructure migration. The separate `worker` command consumes jobs;
 it does not start the relay.
+
+## Application master keys and re-encryption
+
+Generated applications use `APP_KEY` and `APP_PREVIOUS_KEYS`, deriving separate
+`outbox-intent` and `job-payload` protectors. Construct these with `config.AppKeys`,
+`Ring.Derive` and `payload.FromKeys`; do not reuse the raw master or one purpose's
+key for another purpose. Explicit low-level keyring injection remains available.
+
+`hypercube outbox reencrypt --dry-run` authenticates retained snapshots and reports
+proposed changes. Omit `--dry-run` to commit updates. `--batch-size` defaults to
+100 (maximum 1000), and `--timeout` defaults to two minutes. A fixed numeric upper
+boundary and bounded batches keep the pass finite; rerun after concurrent changes.
+
+The pass rewrites both the retained envelope and nested encrypted job payloads.
+It preserves message identity and all delivery state. Leased records and CAS
+conflicts are skipped and produce an incomplete-rotation error. Reports count
+confirmed commits (or proposed changes for dry runs), never plaintext. Commands
+start no workers, perform no migrations and leave unrelated scopes untouched.
+Already published queue messages and backups still need their old keys.
+
+Key-maintenance reports separate confirmed `Updated` changes from dry-run
+`WouldUpdate` candidates. `Skipped` leased or concurrently changed rows require
+another pass before retiring a key.
